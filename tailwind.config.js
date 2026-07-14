@@ -18,10 +18,6 @@ export default {
           consoleText: '#D7E1F5',
         },
       },
-      fontFamily: {
-        sans: ['-apple-system', 'BlinkMacSystemFont', 'SF Pro Text', 'SF Pro Display', 'Inter', 'system-ui', 'sans-serif'],
-        mono: ['ui-monospace', 'SFMono-Regular', 'Menlo', 'Consolas', 'monospace'],
-      },
       boxShadow: {
         panel: '0 10px 28px rgba(0, 0, 0, 0.05)',
       },

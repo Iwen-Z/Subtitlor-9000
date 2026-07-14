@@ -1,15 +1,48 @@
-@tailwind base;
 @tailwind components;
 @tailwind utilities;
 
-@layer base {
-  html {
-    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", Inter, system-ui, sans-serif;
-  }
+* {
+  box-sizing: border-box;
+}
 
-  * {
-    box-sizing: border-box;
-  }
+body {
+  margin: 0;
+}
+
+button,
+input,
+textarea {
+  font: inherit;
+}
+
+h1,
+h2,
+p,
+pre {
+  margin: 0;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(0, 0, 0, 0.28) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: rgba(0, 0, 0, 0.22);
+  border-radius: 999px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: rgba(0, 0, 0, 0.34);
 }
 
 @layer components {
@@ -30,6 +63,6 @@
   }
 
   .textarea {
-    @apply min-h-[88px] w-full resize-y rounded-xl border border-black/10 bg-workbench-input px-[11px] py-2.5 leading-relaxed text-workbench-text outline-none transition focus:border-workbench-blue/60 focus:bg-white focus:shadow-[0_0_0_4px_rgba(0,113,227,.14)];
+    @apply min-h-[64px] w-full resize-y rounded-xl border border-black/10 bg-workbench-input px-2.5 py-2 leading-snug text-workbench-text outline-none transition focus:border-workbench-blue/60 focus:bg-white focus:shadow-[0_0_0_4px_rgba(0,113,227,.14)];
   }
 }

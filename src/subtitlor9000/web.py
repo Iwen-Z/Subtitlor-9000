@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -47,6 +48,25 @@ class JobCreate(BaseModel):
 
 class SubtitleSave(BaseModel):
     translations: list[str]
+
+
+class SubtitleStyle(BaseModel):
+    fontSize: int = 42
+    textColor: str = "#FFFFFF"
+    outline: int = 3
+    shadow: int = 1
+    bottomMargin: int = 70
+
+
+class StyledVideoRequest(BaseModel):
+    translations: list[str]
+    style: SubtitleStyle
+
+
+DEFAULT_SUBTITLE_STYLE = SubtitleStyle()
+STYLE_FILENAME = "subtitle-style.json"
+ASS_FILENAME = "zh-CN.ass"
+STYLED_VIDEO_FILENAME = "zh-CN-styled.mp4"
 
 
 jobs: dict[str, Job] = {}
@@ -144,21 +164,59 @@ def get_subtitles(video_id: str) -> dict[str, Any]:
 @app.post("/api/exports/{video_id}/subtitles")
 def save_subtitles(video_id: str, request: SubtitleSave) -> dict[str, Any]:
     project_dir = safe_project_dir(video_id)
-    original_path = project_dir / "original.srt"
-    if not original_path.exists():
-        raise HTTPException(status_code=404, detail="original.srt not found")
-    original = parse_srt(original_path.read_text(encoding="utf-8"))
-    if len(request.translations) != len(original):
-        raise HTTPException(
-            status_code=400,
-            detail=f"Expected {len(original)} translations, got {len(request.translations)}",
-        )
-    lines: list[str] = []
-    for cue, translation in zip(original, request.translations, strict=True):
-        lines.extend([cue["index"], cue["timing"], translation.strip(), ""])
-    output_path = project_dir / "zh-CN.srt"
-    output_path.write_text("\n".join(lines), encoding="utf-8")
-    return {"saved": True, "path": str(output_path), "count": len(original)}
+    original = read_original_cues(project_dir)
+    write_translated_srt(project_dir, original, request.translations)
+    return {"saved": True, "path": str(project_dir / "zh-CN.srt"), "count": len(original)}
+
+
+@app.get("/api/exports/{video_id}/subtitle-style")
+def get_subtitle_style(video_id: str) -> dict[str, Any]:
+    project_dir = safe_project_dir(video_id)
+    style = read_subtitle_style(project_dir)
+    return {
+        "style": style.model_dump(),
+        "hasAss": (project_dir / ASS_FILENAME).exists(),
+        "hasStyledVideo": (project_dir / STYLED_VIDEO_FILENAME).exists(),
+        "assUrl": f"/exports/{video_id}/{ASS_FILENAME}",
+        "styledVideoUrl": f"/exports/{video_id}/{STYLED_VIDEO_FILENAME}",
+    }
+
+
+@app.post("/api/exports/{video_id}/subtitle-style")
+def save_subtitle_style(video_id: str, style: SubtitleStyle) -> dict[str, Any]:
+    project_dir = safe_project_dir(video_id)
+    style = normalize_subtitle_style(style)
+    write_subtitle_style(project_dir, style)
+    return {"saved": True, "style": style.model_dump()}
+
+
+@app.post("/api/exports/{video_id}/styled-video")
+def create_styled_video(video_id: str, request: StyledVideoRequest) -> dict[str, Any]:
+    project_dir = safe_project_dir(video_id)
+    source_video = project_dir / "source.mp4"
+    if not source_video.exists():
+        raise HTTPException(status_code=404, detail="source.mp4 not found")
+    if shutil.which("ffmpeg") is None:
+        raise HTTPException(status_code=400, detail="Missing required command: ffmpeg")
+
+    original = read_original_cues(project_dir)
+    write_translated_srt(project_dir, original, request.translations)
+    style = normalize_subtitle_style(request.style)
+    write_subtitle_style(project_dir, style)
+    ass_path = write_ass_subtitles(project_dir, original, request.translations, style)
+    if not ffmpeg_supports_subtitle_filter():
+        raise HTTPException(status_code=400, detail="Created zh-CN.ass, but this ffmpeg build does not include the subtitles filter. Install an ffmpeg build with libass support to export styled video.")
+    output_path = project_dir / STYLED_VIDEO_FILENAME
+    run_ffmpeg_burn_in(project_dir, source_video.name, ass_path.name, output_path.name)
+    return {
+        "created": True,
+        "hasAss": True,
+        "hasStyledVideo": True,
+        "assPath": str(ass_path),
+        "videoPath": str(output_path),
+        "assUrl": f"/exports/{video_id}/{ASS_FILENAME}",
+        "styledVideoUrl": f"/exports/{video_id}/{STYLED_VIDEO_FILENAME}",
+    }
 
 
 def run_job(job_id: str) -> None:
@@ -297,17 +355,150 @@ def read_metadata(project_dir: Path) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+def read_original_cues(project_dir: Path) -> list[dict[str, str]]:
+    original_path = project_dir / "original.srt"
+    if not original_path.exists():
+        raise HTTPException(status_code=404, detail="original.srt not found")
+    return parse_srt(original_path.read_text(encoding="utf-8"))
+
+
+def write_translated_srt(project_dir: Path, original: list[dict[str, str]], translations: list[str]) -> Path:
+    if len(translations) != len(original):
+        raise HTTPException(status_code=400, detail=f"Expected {len(original)} translations, got {len(translations)}")
+    lines: list[str] = []
+    for cue, translation in zip(original, translations, strict=True):
+        lines.extend([cue["index"], cue["timing"], translation.strip(), ""])
+    output_path = project_dir / "zh-CN.srt"
+    output_path.write_text("\n".join(lines), encoding="utf-8")
+    return output_path
+
+
+def read_subtitle_style(project_dir: Path) -> SubtitleStyle:
+    style_path = project_dir / STYLE_FILENAME
+    if not style_path.exists():
+        return DEFAULT_SUBTITLE_STYLE
+    try:
+        data = json.loads(style_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return DEFAULT_SUBTITLE_STYLE
+    try:
+        return normalize_subtitle_style(SubtitleStyle(**data))
+    except Exception:
+        return DEFAULT_SUBTITLE_STYLE
+
+
+def write_subtitle_style(project_dir: Path, style: SubtitleStyle) -> Path:
+    output_path = project_dir / STYLE_FILENAME
+    output_path.write_text(json.dumps(style.model_dump(), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return output_path
+
+
+def normalize_subtitle_style(style: SubtitleStyle) -> SubtitleStyle:
+    color = style.textColor.strip()
+    if not is_hex_color(color):
+        raise HTTPException(status_code=400, detail="textColor must be a hex color like #FFFFFF")
+    return SubtitleStyle(
+        fontSize=max(16, min(96, int(style.fontSize))),
+        textColor=color.upper(),
+        outline=max(0, min(12, int(style.outline))),
+        shadow=max(0, min(12, int(style.shadow))),
+        bottomMargin=max(0, min(400, int(style.bottomMargin))),
+    )
+
+
+def is_hex_color(value: str) -> bool:
+    if len(value) != 7 or not value.startswith("#"):
+        return False
+    return all(char in "0123456789abcdefABCDEF" for char in value[1:])
+
+
+def write_ass_subtitles(
+    project_dir: Path,
+    original: list[dict[str, str]],
+    translations: list[str],
+    style: SubtitleStyle,
+) -> Path:
+    if len(translations) != len(original):
+        raise HTTPException(status_code=400, detail=f"Expected {len(original)} translations, got {len(translations)}")
+    output_path = project_dir / ASS_FILENAME
+    lines = [
+        "[Script Info]",
+        "ScriptType: v4.00+",
+        "WrapStyle: 2",
+        "ScaledBorderAndShadow: yes",
+        "YCbCr Matrix: TV.709",
+        "PlayResX: 1920",
+        "PlayResY: 1080",
+        "",
+        "[V4+ Styles]",
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+        f"Style: Default,Arial,{style.fontSize},{ass_color(style.textColor)},{ass_color(style.textColor)},&H80000000,&H80000000,0,0,0,0,100,100,0,0,1,{style.outline},{style.shadow},2,40,40,{style.bottomMargin},1",
+        "",
+        "[Events]",
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+    ]
+    for cue, translation in zip(original, translations, strict=True):
+        start, end = cue["timing"].split("-->", maxsplit=1)
+        lines.append(
+            f"Dialogue: 0,{ass_timestamp(start.strip())},{ass_timestamp(end.strip())},Default,,0,0,0,,{ass_escape(translation.strip())}"
+        )
+    output_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return output_path
+
+
+def ass_color(hex_color: str) -> str:
+    red = hex_color[1:3]
+    green = hex_color[3:5]
+    blue = hex_color[5:7]
+    return f"&H00{blue}{green}{red}"
+
+
+def ass_timestamp(value: str) -> str:
+    normalized = value.replace(",", ".")
+    hours, minutes, seconds = normalized.split(":", maxsplit=2)
+    second, _, millis = seconds.partition(".")
+    centiseconds = (millis + "00")[:2]
+    return f"{int(hours)}:{int(minutes):02d}:{int(second):02d}.{centiseconds}"
+
+
+def ass_escape(value: str) -> str:
+    return value.replace("\\", r"\\").replace("{", r"\{").replace("}", r"\}").replace("\n", r"\N")
+
+
+def ffmpeg_supports_subtitle_filter() -> bool:
+    process = subprocess.run(["ffmpeg", "-hide_banner", "-filters"], text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    output = process.stdout + process.stderr
+    return " subtitles " in output or " ass " in output
+
+
+def run_ffmpeg_burn_in(project_dir: Path, input_name: str, ass_name: str, output_name: str) -> None:
+    command = [
+        "ffmpeg",
+        "-y",
+        "-i",
+        input_name,
+        "-vf",
+        f"subtitles=filename='{ass_name}'",
+        "-c:v",
+        "libx264",
+        "-crf",
+        "18",
+        "-preset",
+        "veryfast",
+        "-c:a",
+        "copy",
+        output_name,
+    ]
+    process = subprocess.run(command, cwd=project_dir, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if process.returncode != 0:
+        detail = (process.stderr or process.stdout or "ffmpeg failed").strip()
+        raise HTTPException(status_code=500, detail=detail[-4000:])
+
+
 def frontend_index() -> str:
     if FRONTEND_INDEX.exists():
         return FRONTEND_INDEX.read_text(encoding="utf-8")
-    return """<!doctype html>
-<html lang=\"zh-CN\">
-<head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Subtitlor-9000</title></head>
-<body style=\"font-family:-apple-system,BlinkMacSystemFont,system-ui,sans-serif;padding:24px;background:#f5f5f7;color:#1d1d1f\">
-<h1>前端资源未构建</h1>
-<p>请先运行 <code>npm install</code> 和 <code>npm run build</code>，再启动 <code>subtitlor web</code>。</p>
-</body>
-</html>"""
+    raise HTTPException(status_code=503, detail="Frontend assets are not built. Run `npm install` and `npm run build`.")
 
 
 def web_command(argv: list[str]) -> int:

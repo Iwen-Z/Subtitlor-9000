@@ -20,32 +20,23 @@ colors:
   danger: "#D70015"
 typography:
   body:
-    fontFamily: "-apple-system, BlinkMacSystemFont, SF Pro Text, SF Pro Display, Inter, system-ui, sans-serif"
     fontSize: 16px
     fontWeight: 400
     lineHeight: 1.5
   heading:
-    fontFamily: "-apple-system, BlinkMacSystemFont, SF Pro Text, SF Pro Display, Inter, system-ui, sans-serif"
     fontSize: 22px
     fontWeight: 700
     lineHeight: 1.15
     letterSpacing: "-0.025em"
   section-title:
-    fontFamily: "-apple-system, BlinkMacSystemFont, SF Pro Text, SF Pro Display, Inter, system-ui, sans-serif"
     fontSize: 17px
     fontWeight: 700
     lineHeight: 1.25
     letterSpacing: "-0.015em"
   label:
-    fontFamily: "-apple-system, BlinkMacSystemFont, SF Pro Text, SF Pro Display, Inter, system-ui, sans-serif"
     fontSize: 12px
     fontWeight: 600
     lineHeight: 1.4
-  mono:
-    fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
-    fontSize: 12px
-    fontWeight: 400
-    lineHeight: 1.45
 rounded:
   input: 12px
   card: 16px
@@ -101,15 +92,13 @@ Logs remain on a dark console surface to preserve readability. Subtitle source t
 
 ## Typography
 
-Use the Apple/system font stack. Headings are compact and workbench-like, not hero-sized. Section titles should remain small and clear. Labels are small and semibold.
-
-Use monospace only for logs, timestamps, and subtitle timing.
+Use the browser default font globally. Do not define product-specific font families or separate monospace styles. Headings are compact and workbench-like, not hero-sized. Section titles should remain small and clear. Labels are small and semibold.
 
 ## Layout
 
 Use a simple sticky top bar and compact cards. The home page defaults to a workbench view with status, projects, and logs. The new-project form is hidden until the user clicks “新建项目”.
 
-The project page keeps the existing video plus subtitle table structure. The video and project metadata sit above the table. The subtitle table should get the largest vertical area and preserve readable columns.
+The project page uses a fixed-height two-column workbench layout on wide screens: video and project metadata on the left, subtitles on the right. The page itself should not scroll; the subtitle list owns vertical scrolling so playback synchronization keeps the active subtitle centered within the subtitle panel.
 
 On narrow screens, stack columns into one column and keep controls reachable without horizontal scrolling.
 
@@ -127,11 +116,11 @@ Primary buttons are blue pills with white text. Secondary buttons use a subtle g
 
 Inputs use light surfaces, clear borders, and a blue focus ring. Subtitle textareas must stay resizable and readable.
 
-Project cards are compact buttons containing only title and essential metadata. Logs use a dark console card.
+Project cards are compact buttons containing only title and essential metadata. Project metadata on the review page should be dense and property-list-like, with small spacing and minimal padding. Logs use a dark console card.
 
-Subtitle rows support video synchronization. The current cue should be visibly highlighted. During video playback, the table may auto-scroll to the current cue only when the user is not actively editing a subtitle. Clicking a subtitle row should seek the video to that cue’s start time.
+Subtitle rows support video synchronization. Each subtitle item is a high-density vertical card: small timing first, source text second, styled translated text below, with tight internal spacing so more cues fit on screen. Translated subtitles are read-only by default; each item has its own edit button, and only that item becomes editable. The current cue should be visibly highlighted. During video playback, the subtitle list may auto-scroll to the current cue only when the user is not actively editing a subtitle. Clicking a subtitle item should seek the video to that cue’s start time.
 
-Save state must be explicit: unsaved, saved, saving, or error. It should be visible in the project page top bar.
+Project page headers should stay toolbar-sized and contain only navigation and save controls. The project title and subtitle count belong above the video in the left panel. Save state must be explicit: unsaved, saved, saving, or error, and remain visible in the top toolbar. Global subtitle styling controls should stay in the left panel and cover only the essentials: size, color, outline, shadow, and bottom margin. Scrollbars should be thin, low-contrast, and unobtrusive, becoming slightly more visible only on hover.
 
 ## Do's and Don'ts
 
