@@ -126,7 +126,11 @@ export function ProjectPage({ videoId }) {
     if (!video || cues.length === 0) return;
     const current = video.currentTime;
     const nextIndex = cues.findIndex((cue) => cue.start <= current && current < cue.end);
-    if (nextIndex === -1) return;
+    if (nextIndex === -1) {
+      setActiveIndex(null);
+      previousActiveIndex.current = null;
+      return;
+    }
     setActiveIndex(nextIndex);
     if (previousActiveIndex.current === nextIndex) return;
     previousActiveIndex.current = nextIndex;
@@ -144,6 +148,10 @@ export function ProjectPage({ videoId }) {
   }
 
   const title = data?.title || '字幕校对';
+  const activeCue = activeIndex === null ? null : cues[activeIndex];
+  const activeSourceSubtitle = activeCue?.source || '';
+  const activeTranslatedSubtitle = activeIndex === null ? '' : translations[activeIndex] || '';
+  const hasVideoSubtitle = Boolean(activeSourceSubtitle || activeTranslatedSubtitle);
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-workbench-bg text-workbench-text">
@@ -178,7 +186,17 @@ export function ProjectPage({ videoId }) {
                 />
               </div>
             </div>
-            <video className="block max-h-[62vh] w-full rounded-2xl bg-black" ref={videoRef} controls src={data?.videoUrl || ''} onTimeUpdate={syncActiveCue} />
+            <div className="relative overflow-hidden rounded-2xl bg-black">
+              <video className="block max-h-[62vh] w-full" ref={videoRef} controls src={data?.videoUrl || ''} onTimeUpdate={syncActiveCue} />
+              {hasVideoSubtitle && (
+                <div className="pointer-events-none absolute inset-0 z-10 flex items-end justify-center px-4" style={{ paddingBottom: `${Number(subtitleStyle.bottomMargin || 0)}px` }}>
+                  <div className="grid max-w-[92%] gap-1 whitespace-pre-wrap text-center font-bold" style={videoSubtitleStyle(subtitleStyle)}>
+                    {activeSourceSubtitle && <div className="text-[.72em] opacity-90">{activeSourceSubtitle}</div>}
+                    {activeTranslatedSubtitle && <div>{activeTranslatedSubtitle}</div>}
+                  </div>
+                </div>
+              )}
+            </div>
           </section>
           {error && <div className="rounded-[14px] border border-workbench-red/20 bg-workbench-red/10 p-3 font-bold text-workbench-red">{error}</div>}
 
@@ -306,13 +324,26 @@ function StyleText({ label, value, onChange }) {
 
 function subtitlePreviewStyle(style) {
   const previewSize = Math.max(14, Math.round(Number(style.fontSize || 42) / 2.6));
+  return {
+    ...subtitleTextStyle(style),
+    fontSize: `${previewSize}px`,
+  };
+}
+
+function videoSubtitleStyle(style) {
+  return {
+    ...subtitleTextStyle(style),
+    fontSize: `${Number(style.fontSize || 42)}px`,
+  };
+}
+
+function subtitleTextStyle(style) {
   const outline = Number(style.outline || 0);
   const shadow = Number(style.shadow || 0);
   const outlineShadow = outline > 0 ? `0 0 ${Math.max(1, outline)}px rgba(0,0,0,.95)` : '';
   const dropShadow = shadow > 0 ? `${shadow}px ${shadow}px ${shadow + 1}px rgba(0,0,0,.85)` : '';
   return {
     color: style.textColor || '#FFFFFF',
-    fontSize: `${previewSize}px`,
     lineHeight: 1.2,
     textShadow: [outlineShadow, dropShadow].filter(Boolean).join(', '),
   };
