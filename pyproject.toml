@@ -12,11 +12,14 @@ dependencies = [
   "yt-dlp>=2025.1.15",
   "google-genai>=1.0.0",
   "openai>=1.59.0",
+  "fastapi>=0.116.0",
+  "uvicorn>=0.35.0",
 ]
 
 [project.optional-dependencies]
 whisper = [
   "faster-whisper>=1.1.0",
+  "socksio>=1.0.0",
 ]
 
 [project.scripts]

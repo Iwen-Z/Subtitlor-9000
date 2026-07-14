@@ -51,16 +51,18 @@ uv sync --extra whisper
 source .venv/bin/activate
 ```
 
-Set a Gemini API key for translation:
+Configure your default translator once. To use your local Pi agent login/model setup:
 
 ```bash
-export GEMINI_API_KEY="..."
+subtitlor config
+# Default translator: pi
+# Default model: enter a Pi model name, or press Enter to use Pi's provider default
 ```
 
 Run the pipeline:
 
 ```bash
-subtitlor --translator gemini "https://www.youtube.com/watch?v=VIDEO_ID"
+subtitlor "https://www.youtube.com/watch?v=VIDEO_ID"
 ```
 
 For a dependency-only smoke test:
@@ -69,21 +71,70 @@ For a dependency-only smoke test:
 subtitlor --help
 ```
 
+Build the local graphical workbench assets once after checkout:
+
+```bash
+npm install
+npm run build
+```
+
+Open the local graphical workbench:
+
+```bash
+subtitlor web
+```
+
+For development, start the FastAPI backend and Vite frontend together with `up`:
+
+```bash
+up
+```
+
+## Pi translation
+
+Pi translation lets Subtitlor-9000 use your existing local Pi authentication and model configuration instead of managing a separate API key in this project.
+
+Configure it once:
+
+```bash
+subtitlor config
+```
+
+The config is stored at:
+
+```text
+~/.config/subtitlor-9000/config.json
+```
+
+After that, the short command uses the configured translator/model:
+
+```bash
+subtitlor "https://www.youtube.com/watch?v=VIDEO_ID"
+```
+
+You can still override it for one run:
+
+```bash
+subtitlor --translator pi --model "google/gemini-1.5-flash" "https://www.youtube.com/watch?v=VIDEO_ID"
+```
+
+Internally, the Pi backend runs Pi in RPC mode with tools and project context disabled, and asks it to return a JSON array of translated subtitle strings.
+
 ## Gemini translation
 
-For the no-paid-API MVP, use a Gemini API key from Google AI Studio:
+For the no-paid-API MVP, use a Gemini API key from Google AI Studio. You can export it ahead of time or enter it interactively when running `--translator gemini`:
 
 ```bash
 export GEMINI_API_KEY="..."
 ```
 
-Optional model override:
+Optional model override. If neither `--model` nor `GEMINI_MODEL` is set, the CLI prompts for a model in interactive terminals; press Enter to use `gemini-1.5-flash`.
 
 ```bash
 export GEMINI_MODEL="gemini-1.5-flash"
 ```
 
-The default `--translator auto` mode uses Gemini when `GEMINI_API_KEY` exists, then OpenAI when `OPENAI_API_KEY` exists, otherwise mock translation.
+The default `--translator auto` mode uses Gemini when `GEMINI_API_KEY` exists, then OpenAI when `OPENAI_API_KEY` exists, otherwise mock translation. If you save a local default with `subtitlor config`, that configured translator is used before `auto`.
 
 ## OpenAI translation
 
@@ -98,6 +149,29 @@ Optional model override:
 ```bash
 export OPENAI_MODEL="gpt-4o-mini"
 ```
+
+## Graphical workbench
+
+Run a local browser UI for clearer progress, errors, logs, and subtitle review. If you are working from source, build the frontend first with `npm install` and `npm run build`.
+
+```bash
+uv run subtitlor web
+```
+
+The workbench lets you:
+
+- Start a YouTube processing job from a URL.
+- See the current stage and recent logs.
+- Open generated projects from `exports/`.
+- Enter a dedicated project review page for one video.
+- Preview `source.mp4` in the browser.
+- Generate missing Chinese subtitles for existing projects that already have `original.srt`.
+- Review original subtitles next to Chinese subtitles.
+- Edit original and Chinese subtitle lines and save edits back to `original.srt` and `zh-CN.srt`.
+- Configure a global styled-subtitle preset for size, color, outline, shadow, and bottom position.
+- Generate `zh-CN.ass` and, when ffmpeg has libass/subtitles filter support, export `zh-CN-styled.mp4` with burned-in styled subtitles.
+
+The workbench edits subtitle text and global subtitle style. It does not edit subtitle timing yet.
 
 ## Usage
 
@@ -123,6 +197,12 @@ Force OpenAI translation:
 subtitlor --translator openai "https://www.youtube.com/watch?v=VIDEO_ID"
 ```
 
+Force Pi translation:
+
+```bash
+subtitlor --translator pi "https://www.youtube.com/watch?v=VIDEO_ID"
+```
+
 Use a preferred source subtitle language:
 
 ```bash
@@ -134,4 +214,4 @@ subtitlor --source-lang en "https://www.youtube.com/watch?v=VIDEO_ID"
 - The MVP handles one URL at a time.
 - It does not upload to any platform yet.
 - It records task output through files, not a database.
-- If a video has no downloadable subtitles, install the `whisper` extra or the run will stop with a clear message.
+- If a video has no downloadable subtitles or subtitle download is rate-limited, install the `whisper` extra with `uv sync --extra whisper` or the run will stop with a clear message.
