@@ -152,6 +152,7 @@ export function ProjectPage({ videoId }) {
           <a className="font-bold text-workbench-blue no-underline" href="/">← 返回</a>
           <div className="flex items-center gap-2.5">
             <span className={saveStateClass(dirty || styleDirty, saving)}>{saving ? '保存中' : dirty || styleDirty ? '未保存' : '已保存'}</span>
+            <button className="btn-secondary" disabled={!data || saving || exporting} type="button" onClick={exportStyledVideo}>{exporting ? '导出中' : '导出视频'}</button>
             <button className="btn-primary" disabled={!data || saving || exporting} type="button" onClick={saveSubtitles}>保存</button>
           </div>
         </div>
@@ -181,21 +182,20 @@ export function ProjectPage({ videoId }) {
           </section>
           {error && <div className="rounded-[14px] border border-workbench-red/20 bg-workbench-red/10 p-3 font-bold text-workbench-red">{error}</div>}
 
-          <section className="panel grid content-start gap-2 p-3.5">
-            <h2 className="text-[17px] font-bold tracking-[-.015em]">样式</h2>
-            <StyleNumber label="字号" value={subtitleStyle.fontSize} min="16" max="96" onChange={(value) => updateStyle('fontSize', value)} />
-            <StyleColor label="颜色" value={subtitleStyle.textColor} onChange={(value) => updateStyle('textColor', value)} />
-            <StyleNumber label="描边" value={subtitleStyle.outline} min="0" max="12" onChange={(value) => updateStyle('outline', value)} />
-            <StyleNumber label="阴影" value={subtitleStyle.shadow} min="0" max="12" onChange={(value) => updateStyle('shadow', value)} />
-            <StyleNumber label="底距" value={subtitleStyle.bottomMargin} min="0" max="400" onChange={(value) => updateStyle('bottomMargin', value)} />
-            <div className="mt-1 rounded-xl bg-workbench-console px-3 py-2 text-center" style={subtitlePreviewStyle(subtitleStyle)}>
+          <section className="panel grid content-start gap-1.5 p-3">
+            <h2 className="px-0.5 text-[15px] font-bold tracking-[-.015em]">样式</h2>
+            <div className="grid grid-cols-2 gap-1.5">
+              <StyleNumber label="字号" value={subtitleStyle.fontSize} min="16" max="96" onChange={(value) => updateStyle('fontSize', value)} />
+              <StyleText label="颜色" value={subtitleStyle.textColor} onChange={(value) => updateStyle('textColor', value)} />
+              <StyleNumber label="描边" value={subtitleStyle.outline} min="0" max="12" onChange={(value) => updateStyle('outline', value)} />
+              <StyleNumber label="阴影" value={subtitleStyle.shadow} min="0" max="12" onChange={(value) => updateStyle('shadow', value)} />
+              <StyleNumber label="底距" value={subtitleStyle.bottomMargin} min="0" max="400" onChange={(value) => updateStyle('bottomMargin', value)} />
+            </div>
+            <div className="mt-0.5 rounded-xl bg-workbench-console px-3 py-1.5 text-center" style={subtitlePreviewStyle(subtitleStyle)}>
               字幕预览
             </div>
-            <button className="btn-primary mt-1" disabled={!data || exporting} type="button" onClick={exportStyledVideo}>
-              {exporting ? '导出中' : '导出视频'}
-            </button>
-            {exportResult?.assUrl && <a className="text-sm font-bold text-workbench-blue no-underline" href={exportResult.assUrl} target="_blank" rel="noreferrer">打开 ASS 字幕</a>}
-            {exportResult?.hasStyledVideo && <a className="text-sm font-bold text-workbench-blue no-underline" href={exportResult.styledVideoUrl} target="_blank" rel="noreferrer">打开导出视频</a>}
+            {exportResult?.assUrl && <a className="px-0.5 text-xs font-bold text-workbench-blue no-underline" href={exportResult.assUrl} target="_blank" rel="noreferrer">打开 ASS 字幕</a>}
+            {exportResult?.hasStyledVideo && <a className="px-0.5 text-xs font-bold text-workbench-blue no-underline" href={exportResult.styledVideoUrl} target="_blank" rel="noreferrer">打开导出视频</a>}
           </section>
         </aside>
 
@@ -288,20 +288,18 @@ function ProjectInfoRow({ label, value }) {
 
 function StyleNumber({ label, value, min, max, onChange }) {
   return (
-    <label className="grid grid-cols-[54px_1fr_64px] items-center gap-2 text-sm">
+    <label className="grid grid-cols-[36px_1fr] items-center gap-1.5 text-xs">
       <span className="font-bold">{label}</span>
-      <input className="accent-workbench-blue" type="range" min={min} max={max} value={value} onChange={(event) => onChange(Number(event.target.value))} />
-      <input className="input h-8 px-2 text-sm" type="number" min={min} max={max} value={value} onChange={(event) => onChange(Number(event.target.value))} />
+      <input className="input h-7 px-2 text-xs" type="number" min={min} max={max} value={value} onChange={(event) => onChange(Number(event.target.value))} />
     </label>
   );
 }
 
-function StyleColor({ label, value, onChange }) {
+function StyleText({ label, value, onChange }) {
   return (
-    <label className="grid grid-cols-[54px_42px_1fr] items-center gap-2 text-sm">
+    <label className="grid grid-cols-[36px_1fr] items-center gap-1.5 text-xs">
       <span className="font-bold">{label}</span>
-      <input className="h-8 w-10 rounded-lg border border-black/10 bg-workbench-input p-1" type="color" value={value} onChange={(event) => onChange(event.target.value)} />
-      <input className="input h-8 px-2 text-sm" value={value} onChange={(event) => onChange(event.target.value)} />
+      <input className="input h-7 px-2 text-xs" value={value} onChange={(event) => onChange(event.target.value)} />
     </label>
   );
 }
