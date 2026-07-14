@@ -157,25 +157,29 @@ export function ProjectPage({ videoId }) {
         </div>
       </header>
 
-      <main className="mx-auto grid min-h-0 w-full max-w-[1280px] flex-1 gap-4 overflow-hidden p-5 lg:grid-cols-[minmax(320px,42%)_1fr]">
+      <main className="mx-auto grid min-h-0 w-full max-w-[1280px] flex-1 gap-4 overflow-hidden p-5 lg:grid-cols-[minmax(420px,54%)_minmax(320px,1fr)]">
         <aside className="grid min-h-0 content-start gap-4 overflow-auto pr-1">
           <section className="panel p-3.5">
             <div className="mb-3 px-1">
-              <h1 className="truncate text-[20px] font-bold leading-tight tracking-[-.02em]">{title}</h1>
-              <div className="text-sm text-workbench-muted">{videoId}{data ? ` · ${data.cues.length} 条` : ''}</div>
+              <div className="group relative flex min-w-0 items-start gap-2">
+                <div className="min-w-0">
+                  <h1 className="truncate text-[20px] font-bold leading-tight tracking-[-.02em]">{title}</h1>
+                  <div className="text-sm text-workbench-muted">{videoId}{data ? ` · ${data.cues.length} 条` : ''}</div>
+                </div>
+                <ProjectInfoButton
+                  data={data}
+                  dirty={dirty}
+                  exporting={exporting}
+                  exportResult={exportResult}
+                  saving={saving}
+                  styleDirty={styleDirty}
+                  videoId={videoId}
+                />
+              </div>
             </div>
-            <video className="block max-h-[52vh] w-full rounded-2xl bg-black" ref={videoRef} controls src={data?.videoUrl || ''} onTimeUpdate={syncActiveCue} />
+            <video className="block max-h-[62vh] w-full rounded-2xl bg-black" ref={videoRef} controls src={data?.videoUrl || ''} onTimeUpdate={syncActiveCue} />
           </section>
-          <section className="panel grid content-start gap-2 p-3.5">
-            <h2 className="text-[17px] font-bold tracking-[-.015em]">项目</h2>
-            <div className="grid gap-1.5 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
-              <Metric label="状态" value={saving ? '保存中' : dirty || styleDirty ? '未保存' : '已保存'} />
-              <Metric label="文件" value="zh-CN.srt" />
-              <Metric label="字幕" value={data ? String(data.cues.length) : '-'} />
-              <Metric label="视频" value={exportResult?.styledVideoUrl ? '已导出' : 'source.mp4'} />
-            </div>
-            {error && <div className="rounded-[14px] border border-workbench-red/20 bg-workbench-red/10 p-3 font-bold text-workbench-red">{error}</div>}
-          </section>
+          {error && <div className="rounded-[14px] border border-workbench-red/20 bg-workbench-red/10 p-3 font-bold text-workbench-red">{error}</div>}
 
           <section className="panel grid content-start gap-2 p-3.5">
             <h2 className="text-[17px] font-bold tracking-[-.015em]">样式</h2>
@@ -246,8 +250,40 @@ export function ProjectPage({ videoId }) {
   );
 }
 
-function Metric({ label, value }) {
-  return <div className="rounded-xl border border-black/[.07] bg-workbench-bg px-2.5 py-2"><strong className="mr-2 text-sm">{label}</strong><span className="text-sm text-workbench-muted">{value}</span></div>;
+function ProjectInfoButton({ videoId, data, dirty, styleDirty, saving, exporting, exportResult }) {
+  const status = saving ? '保存中' : dirty || styleDirty ? '未保存' : '已保存';
+  const video = exporting ? '导出中' : exportResult?.styledVideoUrl ? '已导出' : 'source.mp4';
+
+  return (
+    <div className="shrink-0 pt-0.5">
+      <button
+        aria-label="查看项目信息"
+        className="flex h-6 w-6 items-center justify-center rounded-full border border-black/[.07] bg-workbench-bg text-sm font-bold text-workbench-muted transition hover:border-workbench-blue/30 hover:bg-white hover:text-workbench-blue focus:outline-none focus:ring-4 focus:ring-workbench-blue/15"
+        type="button"
+      >
+        <span aria-hidden="true">i</span>
+      </button>
+      <div className="pointer-events-none absolute left-0 top-9 z-20 w-64 rounded-2xl border border-black/[.07] bg-white p-3 text-sm opacity-0 shadow-panel transition group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100">
+        <div className="mb-2 font-bold text-workbench-text">项目信息</div>
+        <div className="grid gap-1.5">
+          <ProjectInfoRow label="状态" value={status} />
+          <ProjectInfoRow label="文件" value="zh-CN.srt" />
+          <ProjectInfoRow label="字幕" value={data ? `${data.cues.length} 条` : '-'} />
+          <ProjectInfoRow label="视频" value={video} />
+          <ProjectInfoRow label="ID" value={videoId} />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ProjectInfoRow({ label, value }) {
+  return (
+    <div className="grid grid-cols-[44px_1fr] gap-2 rounded-xl bg-workbench-bg px-2.5 py-1.5">
+      <strong className="text-xs text-workbench-text">{label}</strong>
+      <span className="min-w-0 truncate text-xs text-workbench-muted">{value}</span>
+    </div>
+  );
 }
 
 function StyleNumber({ label, value, min, max, onChange }) {
