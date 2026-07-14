@@ -10,11 +10,11 @@ export function ProjectPage({ videoId }) {
   const [activeIndex, setActiveIndex] = useState(null);
   const [editingIndex, setEditingIndex] = useState(null);
   const [subtitleStyle, setSubtitleStyle] = useState({
-    fontSize: 42,
+    fontSize: 12,
     textColor: '#FFFFFF',
     outline: 3,
     shadow: 1,
-    bottomMargin: 70,
+    bottomMargin: 24,
   });
   const [styleDirty, setStyleDirty] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -58,7 +58,7 @@ export function ProjectPage({ videoId }) {
     const response = await fetch(`/api/exports/${encodeURIComponent(videoId)}/subtitle-style`);
     if (!response.ok) return;
     const payload = await response.json();
-    setSubtitleStyle(payload.style);
+    setSubtitleStyle(normalizeSubtitleStyle(payload.style));
     setExportResult(payload.hasAss || payload.hasStyledVideo ? payload : null);
   }
 
@@ -96,7 +96,7 @@ export function ProjectPage({ videoId }) {
   }
 
   function updateStyle(key, value) {
-    setSubtitleStyle((style) => ({ ...style, [key]: value }));
+    setSubtitleStyle((style) => normalizeSubtitleStyle({ ...style, [key]: value }));
     setStyleDirty(true);
   }
 
@@ -203,7 +203,7 @@ export function ProjectPage({ videoId }) {
           <section className="panel grid content-start gap-1.5 p-3">
             <h2 className="px-0.5 text-[15px] font-bold tracking-[-.015em]">样式</h2>
             <div className="grid grid-cols-2 gap-1.5">
-              <StyleNumber label="字号" value={subtitleStyle.fontSize} min="16" max="96" onChange={(value) => updateStyle('fontSize', value)} />
+              <StyleNumber label="字号" value={subtitleStyle.fontSize} min="8" max="24" onChange={(value) => updateStyle('fontSize', value)} />
               <StyleText label="颜色" value={subtitleStyle.textColor} onChange={(value) => updateStyle('textColor', value)} />
               <StyleNumber label="描边" value={subtitleStyle.outline} min="0" max="12" onChange={(value) => updateStyle('outline', value)} />
               <StyleNumber label="阴影" value={subtitleStyle.shadow} min="0" max="12" onChange={(value) => updateStyle('shadow', value)} />
@@ -322,8 +322,15 @@ function StyleText({ label, value, onChange }) {
   );
 }
 
+function normalizeSubtitleStyle(style) {
+  return {
+    ...style,
+    fontSize: Math.min(24, Math.max(8, Number(style.fontSize || 12))),
+  };
+}
+
 function subtitlePreviewStyle(style) {
-  const previewSize = Math.max(14, Math.round(Number(style.fontSize || 42) / 2.6));
+  const previewSize = Math.max(8, Math.round(Number(style.fontSize || 12) / 2));
   return {
     ...subtitleTextStyle(style),
     fontSize: `${previewSize}px`,
@@ -333,7 +340,7 @@ function subtitlePreviewStyle(style) {
 function videoSubtitleStyle(style) {
   return {
     ...subtitleTextStyle(style),
-    fontSize: `${Number(style.fontSize || 42)}px`,
+    fontSize: `${Number(style.fontSize || 12)}px`,
   };
 }
 

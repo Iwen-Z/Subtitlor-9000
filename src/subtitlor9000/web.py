@@ -51,11 +51,11 @@ class SubtitleSave(BaseModel):
 
 
 class SubtitleStyle(BaseModel):
-    fontSize: int = 42
+    fontSize: int = 12
     textColor: str = "#FFFFFF"
     outline: int = 3
     shadow: int = 1
-    bottomMargin: int = 70
+    bottomMargin: int = 24
 
 
 class StyledVideoRequest(BaseModel):
@@ -398,7 +398,7 @@ def normalize_subtitle_style(style: SubtitleStyle) -> SubtitleStyle:
     if not is_hex_color(color):
         raise HTTPException(status_code=400, detail="textColor must be a hex color like #FFFFFF")
     return SubtitleStyle(
-        fontSize=max(16, min(96, int(style.fontSize))),
+        fontSize=max(8, min(24, int(style.fontSize))),
         textColor=color.upper(),
         outline=max(0, min(12, int(style.outline))),
         shadow=max(0, min(12, int(style.shadow))),
