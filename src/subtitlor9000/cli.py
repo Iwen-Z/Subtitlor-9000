@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
 import os
 import shutil
@@ -10,7 +11,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Literal
 
-TranslatorMode = Literal["auto", "mock", "gemini", "openai"]
+TranslatorMode = Literal["auto", "mock", "gemini", "openai", "pi"]
+
+CONFIG_PATH = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "subtitlor-9000" / "config.json"
+PI_TRANSLATOR_SYSTEM_PROMPT = (
+    "You are a subtitle translation engine. Translate strings into natural Simplified Chinese. "
+    "Preserve names, numbers, punctuation meaning, and line breaks where useful. "
+    "Return only valid JSON. Do not explain your work."
+)
 
 
 @dataclass(frozen=True)
@@ -23,37 +31,48 @@ class VideoInfo:
     description: str | None
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(
-        prog="subtitlor",
-        description="Export an authorized YouTube video with Chinese subtitles.",
-    )
-    parser.add_argument("url", help="YouTube video URL that you have rights to process")
-    parser.add_argument("--out-dir", default="exports", help="Export root directory")
-    parser.add_argument(
-        "--translator",
-        choices=["auto", "mock", "gemini", "openai"],
-        default="auto",
-        help="Translation backend. auto uses Gemini, then OpenAI, then mock based on available API keys.",
-    )
-    parser.add_argument(
-        "--model",
-        default=os.environ.get("TRANSLATION_MODEL"),
-        help="Translation model override. Defaults: Gemini uses GEMINI_MODEL or gemini-1.5-flash; OpenAI uses OPENAI_MODEL or gpt-4o-mini.",
-    )
-    parser.add_argument(
-        "--source-lang",
-        default="en",
-        help="Preferred source subtitle language for yt-dlp, e.g. en, ja, es",
-    )
-    args = parser.parse_args()
-
+def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
     try:
+        if argv and argv[0] == "config":
+            return configure_command(argv[1:])
+        if argv and argv[0] == "web":
+            from subtitlor9000.web import web_command
+
+            return web_command(argv[1:])
+
+        config = load_config()
+        parser = argparse.ArgumentParser(
+            prog="subtitlor",
+            description="Export an authorized YouTube video with Chinese subtitles. Run `subtitlor config` to set local defaults.",
+        )
+        parser.add_argument("url", help="YouTube video URL that you have rights to process")
+        parser.add_argument("--out-dir", default="exports", help="Export root directory")
+        parser.add_argument(
+            "--translator",
+            choices=["auto", "mock", "gemini", "openai", "pi"],
+            default=None,
+            help="Translation backend. Defaults to SUBTITLOR_TRANSLATOR, local config, then auto.",
+        )
+        parser.add_argument(
+            "--model",
+            default=None,
+            help="Translation model override. Defaults to TRANSLATION_MODEL, matching local config, or provider defaults.",
+        )
+        parser.add_argument(
+            "--source-lang",
+            default="en",
+            help="Preferred source subtitle language for yt-dlp, e.g. en, ja, es",
+        )
+        args = parser.parse_args(argv)
+
+        translator = resolve_translator(args.translator, config)
+        model = resolve_model(args.model, translator, config)
         project = Pipeline(
             url=args.url,
             export_root=Path(args.out_dir),
-            translator=args.translator,
-            model=args.model,
+            translator=translator,
+            model=model,
             source_lang=args.source_lang,
         )
         out_path = project.run()
@@ -67,6 +86,92 @@ def main() -> int:
 
 class PipelineError(RuntimeError):
     pass
+
+
+def load_config() -> dict[str, str]:
+    if not CONFIG_PATH.exists():
+        return {}
+    try:
+        data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise PipelineError(f"Invalid config JSON: {CONFIG_PATH}") from exc
+    if not isinstance(data, dict):
+        raise PipelineError(f"Config must be a JSON object: {CONFIG_PATH}")
+    return {str(key): str(value) for key, value in data.items() if value is not None}
+
+
+def save_config(config: dict[str, str]) -> None:
+    CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    CONFIG_PATH.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def resolve_translator(cli_translator: str | None, config: dict[str, str]) -> TranslatorMode:
+    translator = cli_translator or os.environ.get("SUBTITLOR_TRANSLATOR") or config.get("translator") or "auto"
+    if translator not in {"auto", "mock", "gemini", "openai", "pi"}:
+        raise PipelineError(f"Unknown translator mode in config/env: {translator}")
+    return translator  # type: ignore[return-value]
+
+
+def resolve_model(cli_model: str | None, translator: TranslatorMode, config: dict[str, str]) -> str | None:
+    if cli_model:
+        return cli_model
+    env_model = os.environ.get("TRANSLATION_MODEL")
+    if env_model:
+        return env_model
+    if translator == config.get("translator"):
+        return config.get("model")
+    return None
+
+
+def configure_command(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(
+        prog="subtitlor config",
+        description="Configure local Subtitlor-9000 defaults.",
+    )
+    parser.add_argument("--translator", choices=["auto", "mock", "gemini", "openai", "pi"])
+    parser.add_argument("--model", help="Default model for the configured translator")
+    args = parser.parse_args(argv)
+
+    config = load_config()
+    if args.translator:
+        translator = args.translator
+    elif sys.stdin.isatty():
+        translator = prompt_choice(
+            "Default translator",
+            ["pi", "auto", "mock", "gemini", "openai"],
+            config.get("translator", "pi"),
+        )
+    else:
+        raise PipelineError("Run in an interactive terminal or pass --translator")
+
+    if args.model is not None:
+        model = args.model.strip()
+    elif sys.stdin.isatty():
+        current_model = config.get("model", "")
+        model = input(f"Default model for {translator} [{current_model or 'provider default'}]: ").strip() or current_model
+    else:
+        model = config.get("model", "")
+
+    new_config = {"translator": translator}
+    if model:
+        new_config["model"] = model
+    save_config(new_config)
+    print(f"Saved config: {CONFIG_PATH}")
+    print(f"Default translator: {translator}")
+    if model:
+        print(f"Default model: {model}")
+    else:
+        print("Default model: provider default")
+    return 0
+
+
+def prompt_choice(label: str, choices: list[str], default: str) -> str:
+    choices_text = "/".join(choices)
+    while True:
+        value = input(f"{label} ({choices_text}) [{default}]: ").strip() or default
+        if value in choices:
+            return value
+        print(f"Please choose one of: {choices_text}", file=sys.stderr)
 
 
 class Pipeline:
@@ -104,9 +209,14 @@ class Pipeline:
             shutil.copyfile(source_subtitle, original_srt)
 
         translator = build_translator(self.translator, self.model)
-        zh_srt = out_dir / "zh-CN.srt"
-        translate_srt(original_srt, zh_srt, translator)
-        write_upload_draft(out_dir / "upload-draft.md", info, translator)
+        try:
+            zh_srt = out_dir / "zh-CN.srt"
+            translate_srt(original_srt, zh_srt, translator)
+            write_upload_draft(out_dir / "upload-draft.md", info, translator)
+        finally:
+            close = getattr(translator, "close", None)
+            if close is not None:
+                close()
 
         return out_dir
 
@@ -116,19 +226,24 @@ def require_command(command: str) -> None:
         raise PipelineError(f"Missing required command: {command}")
 
 
-def run_command(args: list[str], *, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
+def run_command(
+    args: list[str],
+    *,
+    cwd: Path | None = None,
+    show_progress: bool = False,
+) -> subprocess.CompletedProcess[str]:
     try:
         return subprocess.run(
             args,
             cwd=cwd,
             check=True,
             text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stdout=None if show_progress else subprocess.PIPE,
+            stderr=None if show_progress else subprocess.PIPE,
         )
     except subprocess.CalledProcessError as exc:
-        stderr = exc.stderr.strip()
-        stdout = exc.stdout.strip()
+        stderr = (exc.stderr or "").strip()
+        stdout = (exc.stdout or "").strip()
         detail = stderr or stdout or str(exc)
         raise PipelineError(detail) from exc
 
@@ -158,28 +273,50 @@ def fetch_info(url: str) -> VideoInfo:
 
 def download_video_and_subtitles(url: str, out_dir: Path, source_lang: str) -> None:
     output_template = str(out_dir / "source.%(ext)s")
-    sub_langs = f"{source_lang}.*,{source_lang}"
+    base_args = yt_dlp_base_args(output_template)
+
+    print("Downloading video with yt-dlp...", file=sys.stderr)
     run_command(
-        [
-            "yt-dlp",
-            "--no-playlist",
+        base_args
+        + [
             "-f",
             "bv*+ba/b",
             "--merge-output-format",
             "mp4",
-            "--write-subs",
-            "--write-auto-subs",
-            "--sub-langs",
-            sub_langs,
-            "--sub-format",
-            "srt/vtt/best",
-            "--convert-subs",
-            "srt",
-            "-o",
-            output_template,
             url,
-        ]
+        ],
+        show_progress=True,
     )
+
+    sub_langs = f"{source_lang}.*,{source_lang}"
+    try:
+        print("Downloading subtitles with yt-dlp...", file=sys.stderr)
+        run_command(
+            base_args
+            + [
+                "--skip-download",
+                "--write-subs",
+                "--write-auto-subs",
+                "--sub-langs",
+                sub_langs,
+                "--sub-format",
+                "srt/vtt/best",
+                "--convert-subs",
+                "srt",
+                url,
+            ],
+            show_progress=True,
+        )
+    except PipelineError as exc:
+        print(f"Warning: subtitle download failed; falling back to transcription if available: {exc}", file=sys.stderr)
+
+
+def yt_dlp_base_args(output_template: str) -> list[str]:
+    args = ["yt-dlp", "--no-playlist", "-o", output_template]
+    node_path = shutil.which("node")
+    if node_path:
+        args.extend(["--js-runtimes", f"node:{node_path}"])
+    return args
 
 
 def find_downloaded_subtitle(out_dir: Path) -> Path | None:
@@ -194,6 +331,7 @@ def transcribe_with_whisper(video_path: Path, output_srt: Path, audio_path: Path
     if not video_path.exists():
         raise PipelineError(f"Expected downloaded video not found: {video_path}")
 
+    print("Extracting audio with ffmpeg...", file=sys.stderr)
     run_command(
         [
             "ffmpeg",
@@ -208,7 +346,8 @@ def transcribe_with_whisper(video_path: Path, output_srt: Path, audio_path: Path
             "-ac",
             "1",
             str(audio_path),
-        ]
+        ],
+        show_progress=True,
     )
 
     try:
@@ -216,15 +355,32 @@ def transcribe_with_whisper(video_path: Path, output_srt: Path, audio_path: Path
     except ImportError as exc:
         raise PipelineError(
             "No subtitles were found, and faster-whisper is not installed. "
-            "Install with: pip install -e '.[whisper]'"
+            "Install with: uv sync --extra whisper"
         ) from exc
 
     model_size = os.environ.get("WHISPER_MODEL", "small")
-    model = WhisperModel(model_size, device="auto", compute_type="auto")
-    segments, _info = model.transcribe(str(audio_path), vad_filter=True)
+    try:
+        print(f"Loading Whisper model ({model_size})...", file=sys.stderr)
+        model = WhisperModel(model_size, device="auto", compute_type="auto")
+        print("Transcribing audio with Whisper...", file=sys.stderr)
+        segments, info = model.transcribe(str(audio_path), vad_filter=True)
+    except ImportError as exc:
+        raise PipelineError(
+            "Whisper transcription dependencies are incomplete. "
+            "Install with: uv sync --extra whisper"
+        ) from exc
+    except Exception as exc:
+        raise PipelineError(f"Whisper transcription failed: {exc}") from exc
 
+    duration = getattr(info, "duration", 0) or 0
+    last_percent = -1
     lines: list[str] = []
     for index, segment in enumerate(segments, start=1):
+        if duration:
+            percent = min(100, int(segment.end / duration * 100))
+            if percent != last_percent:
+                print(f"\rWhisper transcription: {percent:3d}%", end="", file=sys.stderr, flush=True)
+                last_percent = percent
         text = segment.text.strip()
         if not text:
             continue
@@ -236,6 +392,8 @@ def transcribe_with_whisper(video_path: Path, output_srt: Path, audio_path: Path
                 "",
             ]
         )
+    if duration:
+        print("\rWhisper transcription: 100%", file=sys.stderr)
     output_srt.write_text("\n".join(lines), encoding="utf-8")
 
 
@@ -250,6 +408,8 @@ def format_srt_time(seconds: float) -> str:
 def build_translator(mode: TranslatorMode, model: str | None):
     if mode == "mock":
         return MockTranslator()
+    if mode == "pi":
+        return PiTranslator(model=model)
     if mode == "gemini" or (mode == "auto" and os.environ.get("GEMINI_API_KEY")):
         return GeminiTranslator(model=model)
     if mode == "openai" or (mode == "auto" and os.environ.get("OPENAI_API_KEY")):
@@ -270,9 +430,7 @@ class GeminiTranslator:
     name = "gemini"
 
     def __init__(self, *, model: str | None) -> None:
-        api_key = os.environ.get("GEMINI_API_KEY")
-        if not api_key:
-            raise PipelineError("GEMINI_API_KEY is required for --translator gemini")
+        api_key = get_gemini_api_key()
         try:
             from google import genai
             from google.genai import types
@@ -280,7 +438,7 @@ class GeminiTranslator:
             raise PipelineError("Missing Python package: google-genai") from exc
         self.client = genai.Client(api_key=api_key)
         self.types = types
-        self.model = model or os.environ.get("GEMINI_MODEL", "gemini-1.5-flash")
+        self.model = get_gemini_model(model)
 
     def translate_many(self, texts: list[str]) -> list[str]:
         if not texts:
@@ -301,6 +459,163 @@ class GeminiTranslator:
             ),
         )
         return parse_translation_response(response.text or "", len(texts), "Gemini")
+
+
+def get_gemini_api_key() -> str:
+    api_key = os.environ.get("GEMINI_API_KEY")
+    if api_key:
+        return api_key
+    if sys.stdin.isatty():
+        api_key = getpass.getpass("Gemini API key: ").strip()
+        if api_key:
+            return api_key
+    raise PipelineError("GEMINI_API_KEY is required for --translator gemini")
+
+
+def get_gemini_model(model: str | None) -> str:
+    if model:
+        return model
+    env_model = os.environ.get("GEMINI_MODEL")
+    if env_model:
+        return env_model
+    default_model = "gemini-1.5-flash"
+    if sys.stdin.isatty():
+        prompted_model = input(f"Gemini model [{default_model}]: ").strip()
+        if prompted_model:
+            return prompted_model
+    return default_model
+
+
+class PiTranslator:
+    name = "pi"
+
+    def __init__(self, *, model: str | None) -> None:
+        if shutil.which("pi") is None:
+            raise PipelineError("Missing required command: pi")
+        args = [
+            "pi",
+            "--mode",
+            "rpc",
+            "--no-session",
+            "--no-tools",
+            "--no-context-files",
+            "--no-skills",
+            "--no-prompt-templates",
+            "--no-extensions",
+            "--thinking",
+            "off",
+            "--system-prompt",
+            PI_TRANSLATOR_SYSTEM_PROMPT,
+        ]
+        if model:
+            args.extend(["--model", model])
+        self.process = subprocess.Popen(
+            args,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            bufsize=1,
+        )
+        self.request_index = 0
+
+    def translate_many(self, texts: list[str]) -> list[str]:
+        if not texts:
+            return []
+        results: list[str] = []
+        for chunk in chunks(texts, 10):
+            results.extend(self._translate_chunk(chunk))
+            print(f"\rPi translation: {len(results)}/{len(texts)}", end="", file=sys.stderr, flush=True)
+        print(file=sys.stderr)
+        return results
+
+    def _translate_chunk(self, texts: list[str]) -> list[str]:
+        prompt = build_translation_prompt(texts)
+        content = self._prompt(prompt)
+        try:
+            return parse_translation_response(content, len(texts), "Pi")
+        except PipelineError as exc:
+            if len(texts) == 1:
+                raise
+            print(
+                f"\nWarning: Pi returned an invalid translation batch ({exc}); splitting batch and retrying.",
+                file=sys.stderr,
+            )
+            midpoint = len(texts) // 2
+            return self._translate_chunk(texts[:midpoint]) + self._translate_chunk(texts[midpoint:])
+
+    def _prompt(self, prompt: str) -> str:
+        stdin = self.process.stdin
+        stdout = self.process.stdout
+        if stdin is None or stdout is None or self.process.poll() is not None:
+            raise PipelineError(self._startup_error() or "Pi RPC process is not running")
+
+        self.request_index += 1
+        request_id = f"translate-{self.request_index}"
+        command = {"id": request_id, "type": "prompt", "message": prompt}
+        try:
+            stdin.write(json.dumps(command, ensure_ascii=False) + "\n")
+            stdin.flush()
+        except BrokenPipeError as exc:
+            raise PipelineError(self._startup_error() or "Pi RPC process stopped") from exc
+
+        parts: list[str] = []
+        while True:
+            line = stdout.readline()
+            if not line:
+                raise PipelineError(self._startup_error() or "Pi RPC process ended before returning a translation")
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError as exc:
+                raise PipelineError(f"Pi RPC returned non-JSON output: {line[:200]}") from exc
+
+            if event.get("type") == "response" and event.get("id") == request_id and not event.get("success"):
+                raise PipelineError(f"Pi RPC prompt failed: {event.get('error', 'unknown error')}")
+            if event.get("type") == "message_update":
+                delta = event.get("assistantMessageEvent", {})
+                if delta.get("type") == "text_delta":
+                    parts.append(str(delta.get("delta", "")))
+                elif delta.get("type") == "error":
+                    raise PipelineError(f"Pi translation failed: {delta.get('reason', 'unknown error')}")
+            elif event.get("type") == "agent_end":
+                content = "".join(parts).strip() or extract_agent_end_text(event)
+                if content:
+                    return content
+                raise PipelineError("Pi returned an empty translation")
+            elif event.get("type") == "extension_ui_request":
+                raise PipelineError("Pi requested interactive extension UI while translating")
+
+    def _startup_error(self) -> str:
+        if self.process.poll() is None or self.process.stderr is None:
+            return ""
+        return self.process.stderr.read().strip()
+
+    def close(self) -> None:
+        if self.process.poll() is None:
+            self.process.terminate()
+            try:
+                self.process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+
+
+def extract_agent_end_text(event: dict) -> str:
+    messages = event.get("messages", [])
+    if not isinstance(messages, list):
+        return ""
+    for message in reversed(messages):
+        if not isinstance(message, dict) or message.get("role") != "assistant":
+            continue
+        content = message.get("content")
+        if isinstance(content, str):
+            return content.strip()
+        if isinstance(content, list):
+            parts = []
+            for item in content:
+                if isinstance(item, dict) and item.get("type") == "text":
+                    parts.append(str(item.get("text", "")))
+            return "".join(parts).strip()
+    return ""
 
 
 class OpenAITranslator:
@@ -338,10 +653,14 @@ class OpenAITranslator:
 
 
 def build_translation_prompt(texts: list[str]) -> str:
+    count = len(texts)
     return (
         "Translate each subtitle/title string into natural Simplified Chinese. "
         "Preserve names, numbers, punctuation meaning, and line breaks where useful. "
-        "Return only a JSON array of strings, with exactly the same length and order.\n\n"
+        f"The input is a JSON array with exactly {count} items. "
+        f"Return only a JSON array of exactly {count} strings, in the same order. "
+        "Do not merge, omit, add, number, or explain any item. "
+        "If an input item is empty or repeated, still return one corresponding string for it.\n\n"
         + json.dumps(texts, ensure_ascii=False)
     )
 
@@ -356,8 +675,10 @@ def parse_translation_response(content: str, expected_len: int, provider: str) -
         parsed = json.loads(cleaned)
     except json.JSONDecodeError as exc:
         raise PipelineError(f"{provider} returned non-JSON translation: {content[:200]}") from exc
-    if not isinstance(parsed, list) or len(parsed) != expected_len:
-        raise PipelineError(f"{provider} translation length mismatch")
+    if not isinstance(parsed, list):
+        raise PipelineError(f"{provider} translation was not a JSON array")
+    if len(parsed) != expected_len:
+        raise PipelineError(f"{provider} translation length mismatch: expected {expected_len}, got {len(parsed)}")
     return [str(item) for item in parsed]
 
 
