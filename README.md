@@ -150,6 +150,7 @@ The workbench lets you:
 - Start a YouTube processing job from a URL.
 - See the current stage and recent logs.
 - Open generated projects from `exports/`.
+- Enter a dedicated project review page for one video.
 - Preview `source.mp4` in the browser.
 - Review original subtitles next to editable Chinese subtitles.
 - Save edits back to `zh-CN.srt`.

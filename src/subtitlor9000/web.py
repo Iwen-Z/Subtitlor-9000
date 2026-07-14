@@ -61,6 +61,12 @@ def index() -> str:
     return HTML
 
 
+@app.get("/projects/{video_id}", response_class=HTMLResponse)
+def project_page(video_id: str) -> str:
+    safe_project_dir(video_id)
+    return PROJECT_HTML
+
+
 @app.post("/api/jobs")
 def create_job(request: JobCreate) -> dict[str, str]:
     url = request.url.strip()
@@ -416,23 +422,9 @@ HTML = """
       </section>
 
       <section class="panel">
-        <div class="toolbar">
-          <div>
-            <strong id="reviewTitle">字幕校对</strong>
-            <div class="muted" id="reviewHelp">选择一个项目后查看视频和字幕。</div>
-          </div>
-          <button id="saveBtn" disabled>保存 zh-CN.srt</button>
-        </div>
-        <div class="panel-body review">
-          <div>
-            <video id="video" controls></video>
-          </div>
-          <div class="subtitle-table">
-            <table>
-              <thead><tr><th>时间</th><th>原文</th><th>中文字幕（可编辑）</th></tr></thead>
-              <tbody id="subtitleRows"></tbody>
-            </table>
-          </div>
+        <div class="panel-body">
+          <h2 style="padding:0 0 8px">字幕校对已移到独立页面</h2>
+          <p class="muted">点击左侧“已生成项目”会进入专属项目页，那里只显示该视频和字幕表格，适合长时间校对。</p>
         </div>
       </section>
     </section>
@@ -441,14 +433,11 @@ HTML = """
 <script>
 let currentJobId = null;
 let pollTimer = null;
-let currentVideoId = null;
-let currentCues = [];
 
 const $ = (id) => document.getElementById(id);
 
 $('startBtn').addEventListener('click', startJob);
 $('refreshProjects').addEventListener('click', loadProjects);
-$('saveBtn').addEventListener('click', saveSubtitles);
 loadProjects();
 
 async function startJob() {
@@ -489,7 +478,7 @@ async function pollJob() {
     pollTimer = null;
     $('startBtn').disabled = false;
     await loadProjects();
-    if (job.videoId) loadSubtitles(job.videoId);
+    if (job.videoId) window.location.href = `/projects/${encodeURIComponent(job.videoId)}`;
   }
 }
 
@@ -517,43 +506,178 @@ async function loadProjects() {
     const button = document.createElement('button');
     button.className = 'project';
     button.innerHTML = `${escapeHtml(project.title)}<small>${project.videoId} · ${project.hasTranslation ? '有中文字幕' : '未生成中文字幕'}</small>`;
-    button.onclick = () => loadSubtitles(project.videoId);
+    button.onclick = () => { window.location.href = `/projects/${encodeURIComponent(project.videoId)}`; };
     root.appendChild(button);
   }
 }
 
-async function loadSubtitles(videoId) {
-  const response = await fetch(`/api/exports/${videoId}/subtitles`);
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>'"]/g, (char) => ({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[char]));
+}
+</script>
+</body>
+</html>
+"""
+
+
+PROJECT_HTML = """
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>字幕校对 - Subtitlor-9000</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b1020;
+      --panel: #121a2f;
+      --panel-2: #18223a;
+      --line: #263452;
+      --text: #eef4ff;
+      --muted: #96a3ba;
+      --accent: #7dd3fc;
+      --accent-2: #a78bfa;
+      --danger: #fb7185;
+      --ok: #34d399;
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: radial-gradient(circle at top left, #172554 0, var(--bg) 42%); color: var(--text); }
+    header { position: sticky; top: 0; z-index: 10; display: flex; justify-content: space-between; align-items: center; gap: 18px; padding: 16px 22px; border-bottom: 1px solid rgba(255,255,255,.08); background: rgba(11,16,32,.9); backdrop-filter: blur(14px); }
+    h1 { margin: 0; font-size: 20px; letter-spacing: -.02em; }
+    a, button { font: inherit; }
+    a { color: var(--accent); text-decoration: none; font-weight: 800; }
+    button { border: 0; border-radius: 12px; padding: 11px 14px; cursor: pointer; background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #06111f; font-weight: 800; }
+    button.secondary { background: #24314f; color: var(--text); }
+    button:disabled { cursor: not-allowed; opacity: .55; }
+    main { display: grid; gap: 18px; padding: 18px; }
+    .panel { background: rgba(18,26,47,.88); border: 1px solid rgba(255,255,255,.09); border-radius: 18px; box-shadow: 0 20px 70px rgba(0,0,0,.24); overflow: hidden; }
+    .hero { display: grid; grid-template-columns: minmax(360px, 48vw) 1fr; gap: 18px; padding: 18px; align-items: start; }
+    video { width: 100%; max-height: 58vh; border-radius: 14px; background: black; border: 1px solid var(--line); }
+    .meta { display: grid; gap: 12px; }
+    .meta-card { padding: 14px; border: 1px solid var(--line); background: var(--panel-2); border-radius: 14px; }
+    .muted { color: var(--muted); }
+    .error { border: 1px solid rgba(251,113,133,.45); background: rgba(127,29,29,.36); color: #ffe4e6; padding: 12px; border-radius: 12px; }
+    .toolbar { position: sticky; top: 65px; z-index: 5; display: flex; justify-content: space-between; gap: 12px; align-items: center; padding: 14px 18px; border-bottom: 1px solid var(--line); background: rgba(24,34,58,.92); backdrop-filter: blur(14px); }
+    .subtitle-table { height: calc(100vh - 430px); min-height: 420px; overflow: auto; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { border-bottom: 1px solid var(--line); padding: 10px; vertical-align: top; }
+    th { position: sticky; top: 0; background: #121a2f; z-index: 1; color: var(--muted); text-align: left; font-size: 12px; }
+    td.num { width: 64px; color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
+    td.time { width: 180px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+    td.source { width: 36%; color: #dbeafe; line-height: 1.55; }
+    textarea { width: 100%; min-height: 92px; resize: vertical; border: 1px solid var(--line); background: #0f172a; color: var(--text); border-radius: 12px; padding: 10px; outline: none; line-height: 1.55; }
+    textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(125,211,252,.14); }
+    @media (max-width: 1000px) {
+      header { align-items: flex-start; flex-direction: column; }
+      .hero { grid-template-columns: 1fr; }
+      .toolbar { top: 104px; align-items: flex-start; flex-direction: column; }
+      .subtitle-table { height: auto; max-height: none; }
+      td.source { width: auto; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <a href="/">← 返回工作台</a>
+      <h1 id="title">字幕校对</h1>
+      <div class="muted" id="subtitleSummary">加载中...</div>
+    </div>
+    <button id="saveTop" disabled>保存 zh-CN.srt</button>
+  </header>
+  <main>
+    <section class="panel hero">
+      <video id="video" controls></video>
+      <div class="meta">
+        <div class="meta-card">
+          <strong>校对说明</strong>
+          <p class="muted">这个页面只显示当前项目。左侧播放视频，下面表格可编辑中文字幕。第一版不编辑时间轴。</p>
+        </div>
+        <div class="meta-card" id="saveState">尚未保存本次修改。</div>
+        <div id="errorBox" style="display:none"></div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="toolbar">
+        <div>
+          <strong>字幕表格</strong>
+          <div class="muted" id="tableHelp">原文和中文字幕并排显示。</div>
+        </div>
+        <button id="saveBtn" disabled>保存 zh-CN.srt</button>
+      </div>
+      <div class="subtitle-table">
+        <table>
+          <thead><tr><th>#</th><th>时间</th><th>原文</th><th>中文字幕（可编辑）</th></tr></thead>
+          <tbody id="subtitleRows"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const videoId = decodeURIComponent(window.location.pathname.split('/').pop() || '');
+let dirty = false;
+
+$('saveBtn').addEventListener('click', saveSubtitles);
+$('saveTop').addEventListener('click', saveSubtitles);
+window.addEventListener('beforeunload', (event) => {
+  if (!dirty) return;
+  event.preventDefault();
+  event.returnValue = '';
+});
+loadSubtitles();
+
+async function loadSubtitles() {
+  const response = await fetch(`/api/exports/${encodeURIComponent(videoId)}/subtitles`);
   if (!response.ok) return showError(await response.text());
   const data = await response.json();
-  currentVideoId = videoId;
-  currentCues = data.cues;
-  $('reviewTitle').textContent = data.title;
-  $('reviewHelp').textContent = `${data.cues.length} 条字幕。编辑右侧中文后点击保存。`;
+  document.title = `${data.title} - 字幕校对`;
+  $('title').textContent = data.title;
+  $('subtitleSummary').textContent = `${data.videoId} · ${data.cues.length} 条字幕`;
+  $('tableHelp').textContent = `${data.cues.length} 条字幕。编辑中文后点击保存。`;
   $('video').src = data.videoUrl;
   const tbody = $('subtitleRows');
   tbody.innerHTML = '';
   data.cues.forEach((cue, index) => {
     const tr = document.createElement('tr');
-    tr.innerHTML = `<td class="time">${escapeHtml(cue.timing)}</td><td class="source">${escapeHtml(cue.source)}</td><td><textarea class="translation" data-index="${index}">${escapeHtml(cue.translation)}</textarea></td>`;
+    tr.innerHTML = `<td class="num">${index + 1}</td><td class="time">${escapeHtml(cue.timing)}</td><td class="source">${escapeHtml(cue.source)}</td><td><textarea class="translation" data-index="${index}">${escapeHtml(cue.translation)}</textarea></td>`;
     tbody.appendChild(tr);
   });
+  document.querySelectorAll('textarea.translation').forEach((item) => {
+    item.addEventListener('input', () => setDirty(true));
+  });
   $('saveBtn').disabled = false;
+  $('saveTop').disabled = false;
 }
 
 async function saveSubtitles() {
-  if (!currentVideoId) return;
   const translations = [...document.querySelectorAll('textarea.translation')].map((item) => item.value);
   $('saveBtn').disabled = true;
-  const response = await fetch(`/api/exports/${currentVideoId}/subtitles`, {
+  $('saveTop').disabled = true;
+  const response = await fetch(`/api/exports/${encodeURIComponent(videoId)}/subtitles`, {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({translations})
   });
   $('saveBtn').disabled = false;
+  $('saveTop').disabled = false;
   if (!response.ok) return showError(await response.text());
-  $('reviewHelp').textContent = `已保存 ${translations.length} 条到 zh-CN.srt。`;
-  await loadProjects();
+  setDirty(false);
+  $('saveState').textContent = `已保存 ${translations.length} 条到 zh-CN.srt。`;
+}
+
+function setDirty(value) {
+  dirty = value;
+  $('saveState').textContent = value ? '有未保存修改。' : '所有修改已保存。';
+}
+
+function showError(message) {
+  $('errorBox').style.display = 'block';
+  $('errorBox').innerHTML = `<div class="error"><strong>错误</strong><br>${escapeHtml(message)}</div>`;
 }
 
 function escapeHtml(value) {
