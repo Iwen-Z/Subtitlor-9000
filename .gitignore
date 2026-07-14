@@ -4,4 +4,5 @@ __pycache__/
 .env
 exports/
 *.egg-info/
+node_modules/
 .DS_Store

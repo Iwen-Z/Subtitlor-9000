@@ -71,10 +71,23 @@ For a dependency-only smoke test:
 subtitlor --help
 ```
 
+Build the local graphical workbench assets once after checkout:
+
+```bash
+npm install
+npm run build
+```
+
 Open the local graphical workbench:
 
 ```bash
 subtitlor web
+```
+
+For development, start the FastAPI backend and Vite frontend together with `up`:
+
+```bash
+up
 ```
 
 ## Pi translation
@@ -139,7 +152,7 @@ export OPENAI_MODEL="gpt-4o-mini"
 
 ## Graphical workbench
 
-Run a local browser UI for clearer progress, errors, logs, and subtitle review:
+Run a local browser UI for clearer progress, errors, logs, and subtitle review. If you are working from source, build the frontend first with `npm install` and `npm run build`.
 
 ```bash
 uv run subtitlor web

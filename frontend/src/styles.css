@@ -1,0 +1,35 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", Inter, system-ui, sans-serif;
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+}
+
+@layer components {
+  .panel {
+    @apply overflow-hidden rounded-[22px] border border-black/[.07] bg-white shadow-panel;
+  }
+
+  .btn-primary {
+    @apply h-[38px] rounded-full bg-workbench-blue px-4 font-bold text-white transition hover:bg-[#0077ED] disabled:cursor-not-allowed disabled:opacity-55;
+  }
+
+  .btn-secondary {
+    @apply h-[38px] rounded-full border border-black/[.07] bg-workbench-bg px-4 font-bold text-workbench-text transition hover:bg-white;
+  }
+
+  .input {
+    @apply h-[42px] w-full rounded-xl border border-black/10 bg-workbench-input px-3 text-workbench-text outline-none transition focus:border-workbench-blue/60 focus:bg-white focus:shadow-[0_0_0_4px_rgba(0,113,227,.14)];
+  }
+
+  .textarea {
+    @apply min-h-[88px] w-full resize-y rounded-xl border border-black/10 bg-workbench-input px-[11px] py-2.5 leading-relaxed text-workbench-text outline-none transition focus:border-workbench-blue/60 focus:bg-white focus:shadow-[0_0_0_4px_rgba(0,113,227,.14)];
+  }
+}
