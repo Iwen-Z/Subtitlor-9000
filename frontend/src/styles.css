@@ -5,12 +5,17 @@
   box-sizing: border-box;
 }
 
+html {
+  font-size: 12px;
+}
+
 body {
   margin: 0;
 }
 
 button,
 input,
+select,
 textarea {
   font: inherit;
 }
@@ -47,7 +52,7 @@ pre {
 
 @layer components {
   .panel {
-    @apply overflow-hidden rounded-[22px] border border-black/[.07] bg-white shadow-panel;
+    @apply rounded-[22px] border border-black/[.07] bg-white shadow-panel;
   }
 
   .btn-primary {

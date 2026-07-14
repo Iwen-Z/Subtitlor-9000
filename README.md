@@ -165,8 +165,9 @@ The workbench lets you:
 - Open generated projects from `exports/`.
 - Enter a dedicated project review page for one video.
 - Preview `source.mp4` in the browser.
+- Generate missing Chinese subtitles for existing projects that already have `original.srt`.
 - Review original subtitles next to Chinese subtitles.
-- Edit individual Chinese subtitle lines and save edits back to `zh-CN.srt`.
+- Edit original and Chinese subtitle lines and save edits back to `original.srt` and `zh-CN.srt`.
 - Configure a global styled-subtitle preset for size, color, outline, shadow, and bottom position.
 - Generate `zh-CN.ass` and, when ffmpeg has libass/subtitles filter support, export `zh-CN-styled.mp4` with burned-in styled subtitles.
 

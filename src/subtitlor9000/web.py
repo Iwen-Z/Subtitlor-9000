@@ -19,7 +19,15 @@ from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from subtitlor9000.cli import parse_srt
+from subtitlor9000.cli import (
+    PipelineError,
+    build_translator,
+    load_config,
+    parse_srt,
+    resolve_model,
+    resolve_translator,
+    translate_srt,
+)
 
 EXPORT_ROOT = Path("exports")
 FRONTEND_DIST = Path(__file__).with_name("static")
@@ -54,6 +62,17 @@ class ExportJob:
     finished_at: float | None = None
 
 
+@dataclass
+class TranslationJob:
+    id: str
+    video_id: str
+    status: str = "queued"
+    stage: str = "排队中"
+    error: str | None = None
+    started_at: float = field(default_factory=time.time)
+    finished_at: float | None = None
+
+
 class JobCreate(BaseModel):
     url: str
     sourceLang: str = "en"
@@ -61,14 +80,16 @@ class JobCreate(BaseModel):
 
 class SubtitleSave(BaseModel):
     translations: list[str]
+    sources: list[str] | None = None
 
 
 class SubtitleStyle(BaseModel):
-    fontSize: int = 12
+    version: int = 2
+    fontSize: int = 42
     textColor: str = "#FFFFFF"
-    outline: int = 3
-    shadow: int = 1
-    bottomMargin: int = 24
+    outline: int = 8
+    shadow: int = 0
+    bottomMargin: int = 36
 
 
 class StyledVideoRequest(BaseModel):
@@ -77,6 +98,7 @@ class StyledVideoRequest(BaseModel):
 
 
 DEFAULT_SUBTITLE_STYLE = SubtitleStyle()
+SUBTITLE_FONT = "PingFang SC"
 STYLE_FILENAME = "subtitle-style.json"
 ASS_FILENAME = "zh-CN.ass"
 STYLED_VIDEO_FILENAME = "zh-CN-styled.mp4"
@@ -86,6 +108,8 @@ jobs: dict[str, Job] = {}
 jobs_lock = threading.Lock()
 export_jobs: dict[str, ExportJob] = {}
 export_jobs_lock = threading.Lock()
+translation_jobs: dict[str, TranslationJob] = {}
+translation_jobs_lock = threading.Lock()
 
 
 app = FastAPI(title="Subtitlor-9000 Workbench")
@@ -124,6 +148,19 @@ def get_job(job_id: str) -> dict[str, Any]:
     return job_to_dict(job)
 
 
+@app.get("/api/tasks")
+def list_tasks() -> dict[str, Any]:
+    tasks = active_pipeline_tasks() + active_translation_tasks() + active_export_tasks()
+    tasks.sort(key=lambda task: task["startedAt"], reverse=True)
+    return {"tasks": tasks}
+
+
+@app.get("/api/export-jobs")
+def list_export_jobs() -> dict[str, Any]:
+    active_jobs = [task["raw"] for task in active_export_tasks(include_raw=True)]
+    return {"jobs": active_jobs}
+
+
 @app.get("/api/exports")
 def list_exports() -> dict[str, Any]:
     projects = []
@@ -145,6 +182,15 @@ def list_exports() -> dict[str, Any]:
                 }
             )
     return {"projects": projects}
+
+
+@app.delete("/api/exports/{video_id}")
+def delete_export(video_id: str) -> dict[str, Any]:
+    project_dir = safe_project_dir(video_id)
+    if has_active_project_tasks(video_id):
+        raise HTTPException(status_code=409, detail="Project has active background tasks")
+    shutil.rmtree(project_dir)
+    return {"deleted": True, "videoId": video_id}
 
 
 @app.get("/api/exports/{video_id}/subtitles")
@@ -180,8 +226,32 @@ def get_subtitles(video_id: str) -> dict[str, Any]:
 def save_subtitles(video_id: str, request: SubtitleSave) -> dict[str, Any]:
     project_dir = safe_project_dir(video_id)
     original = read_original_cues(project_dir)
+    if request.sources is not None:
+        write_original_srt(project_dir, original, request.sources)
     write_translated_srt(project_dir, original, request.translations)
     return {"saved": True, "path": str(project_dir / "zh-CN.srt"), "count": len(original)}
+
+
+@app.post("/api/exports/{video_id}/translation-jobs")
+def create_translation_job(video_id: str) -> dict[str, str]:
+    project_dir = safe_project_dir(video_id)
+    if not (project_dir / "original.srt").exists():
+        raise HTTPException(status_code=404, detail="original.srt not found")
+
+    translation_job = TranslationJob(id=uuid.uuid4().hex[:12], video_id=video_id)
+    with translation_jobs_lock:
+        translation_jobs[translation_job.id] = translation_job
+    thread = threading.Thread(target=run_translation_job, args=(translation_job.id, video_id), daemon=True)
+    thread.start()
+    return {"id": translation_job.id}
+
+
+@app.get("/api/exports/{video_id}/translation-jobs/{translation_job_id}")
+def get_translation_job(video_id: str, translation_job_id: str) -> dict[str, Any]:
+    translation_job = get_translation_job_or_404(translation_job_id)
+    if translation_job.video_id != video_id:
+        raise HTTPException(status_code=404, detail="Translation job not found")
+    return translation_job_to_dict(translation_job)
 
 
 @app.get("/api/exports/{video_id}/subtitle-style")
@@ -230,6 +300,13 @@ def create_styled_video_job(video_id: str, request: StyledVideoRequest) -> dict[
     return {"id": export_job.id}
 
 
+@app.get("/api/exports/{video_id}/styled-video-jobs/latest")
+def get_latest_styled_video_job(video_id: str) -> dict[str, Any]:
+    safe_project_dir(video_id)
+    export_job = latest_export_job_for_video(video_id)
+    return {"job": export_job_to_dict(export_job) if export_job else None}
+
+
 @app.get("/api/exports/{video_id}/styled-video-jobs/{export_job_id}")
 def get_styled_video_job(video_id: str, export_job_id: str) -> dict[str, Any]:
     export_job = get_export_job_or_404(export_job_id)
@@ -259,7 +336,8 @@ def create_styled_video_artifacts(
 
     if progress_callback:
         progress_callback(0.08, "生成 ASS 字幕")
-    ass_path = write_ass_subtitles(project_dir, original, request.translations, style)
+    video_width, video_height = probe_video_dimensions(project_dir, source_video.name) or (1920, 1080)
+    ass_path = write_ass_subtitles(project_dir, original, request.translations, style, video_width, video_height)
     if not ffmpeg_supports_subtitle_filter():
         raise HTTPException(status_code=400, detail="Created zh-CN.ass, but this ffmpeg build does not include the subtitles filter. Install an ffmpeg build with libass support to export styled video.")
 
@@ -313,6 +391,54 @@ def run_styled_video_job(export_job_id: str, video_id: str, request_data: dict[s
             result=result,
             finished_at=time.time(),
         )
+
+
+def run_translation_job(translation_job_id: str, video_id: str) -> None:
+    update_translation_job(translation_job_id, status="running", stage="准备翻译")
+    project_dir = safe_project_dir(video_id)
+    translator = None
+    try:
+        config = load_config()
+        translator_mode = resolve_translator(None, config)
+        model = resolve_model(None, translator_mode, config)
+        translator = build_translator(translator_mode, model)
+        update_translation_job(translation_job_id, stage="翻译字幕")
+        translate_srt(project_dir / "original.srt", project_dir / "zh-CN.srt", translator)
+    except HTTPException as exc:
+        update_translation_job(
+            translation_job_id,
+            status="error",
+            stage="翻译失败",
+            error=str(exc.detail),
+            finished_at=time.time(),
+        )
+    except PipelineError as exc:
+        update_translation_job(
+            translation_job_id,
+            status="error",
+            stage="翻译失败",
+            error=str(exc),
+            finished_at=time.time(),
+        )
+    except Exception as exc:
+        update_translation_job(
+            translation_job_id,
+            status="error",
+            stage="翻译失败",
+            error=str(exc),
+            finished_at=time.time(),
+        )
+    else:
+        update_translation_job(
+            translation_job_id,
+            status="done",
+            stage="翻译完成",
+            finished_at=time.time(),
+        )
+    finally:
+        close = getattr(translator, "close", None)
+        if close is not None:
+            close()
 
 
 def run_job(job_id: str) -> None:
@@ -414,6 +540,73 @@ def append_log(job_id: str, line: str) -> None:
             job.logs = job.logs[-500:]
 
 
+def active_pipeline_tasks() -> list[dict[str, Any]]:
+    with jobs_lock:
+        active_jobs = [job for job in jobs.values() if job.status in {"queued", "running"}]
+    tasks = []
+    for job in active_jobs:
+        title = job.video_id or job.url
+        tasks.append(
+            {
+                "id": job.id,
+                "type": "pipeline",
+                "typeLabel": "新建项目",
+                "title": title,
+                "status": job.status,
+                "stage": job.stage,
+                "progress": None,
+                "videoId": job.video_id,
+                "href": f"/projects/{job.video_id}" if job.video_id else None,
+                "startedAt": job.started_at,
+            }
+        )
+    return tasks
+
+
+def active_translation_tasks() -> list[dict[str, Any]]:
+    with translation_jobs_lock:
+        active_jobs = [job for job in translation_jobs.values() if job.status in {"queued", "running"}]
+    return [
+        {
+            "id": job.id,
+            "type": "translation",
+            "typeLabel": "生成中文字幕",
+            "title": job.video_id,
+            "status": job.status,
+            "stage": job.stage,
+            "progress": None,
+            "videoId": job.video_id,
+            "href": f"/projects/{job.video_id}",
+            "startedAt": job.started_at,
+        }
+        for job in active_jobs
+    ]
+
+
+def active_export_tasks(*, include_raw: bool = False) -> list[dict[str, Any]]:
+    with export_jobs_lock:
+        active_jobs = [job for job in export_jobs.values() if job.status in {"queued", "running"}]
+    tasks = []
+    for job in active_jobs:
+        raw = export_job_to_dict(job)
+        task = {
+            "id": job.id,
+            "type": "export",
+            "typeLabel": "导出视频",
+            "title": job.video_id,
+            "status": job.status,
+            "stage": job.stage,
+            "progress": job.progress,
+            "videoId": job.video_id,
+            "href": f"/projects/{job.video_id}",
+            "startedAt": job.started_at,
+        }
+        if include_raw:
+            task["raw"] = raw
+        tasks.append(task)
+    return tasks
+
+
 def job_to_dict(job: Job) -> dict[str, Any]:
     with jobs_lock:
         return {
@@ -431,12 +624,57 @@ def job_to_dict(job: Job) -> dict[str, Any]:
         }
 
 
+def get_translation_job_or_404(translation_job_id: str) -> TranslationJob:
+    with translation_jobs_lock:
+        translation_job = translation_jobs.get(translation_job_id)
+    if translation_job is None:
+        raise HTTPException(status_code=404, detail="Translation job not found")
+    return translation_job
+
+
+def update_translation_job(translation_job_id: str, **changes: Any) -> None:
+    with translation_jobs_lock:
+        translation_job = translation_jobs[translation_job_id]
+        for key, value in changes.items():
+            setattr(translation_job, key, value)
+
+
+def translation_job_to_dict(translation_job: TranslationJob) -> dict[str, Any]:
+    return {
+        "id": translation_job.id,
+        "videoId": translation_job.video_id,
+        "status": translation_job.status,
+        "stage": translation_job.stage,
+        "error": translation_job.error,
+        "startedAt": translation_job.started_at,
+        "finishedAt": translation_job.finished_at,
+    }
+
+
 def get_export_job_or_404(export_job_id: str) -> ExportJob:
     with export_jobs_lock:
         export_job = export_jobs.get(export_job_id)
     if export_job is None:
         raise HTTPException(status_code=404, detail="Export job not found")
     return export_job
+
+
+def latest_export_job_for_video(video_id: str) -> ExportJob | None:
+    with export_jobs_lock:
+        matches = [export_job for export_job in export_jobs.values() if export_job.video_id == video_id]
+    if not matches:
+        return None
+    return max(matches, key=lambda export_job: export_job.started_at)
+
+
+def has_active_project_tasks(video_id: str) -> bool:
+    with export_jobs_lock:
+        if any(job.video_id == video_id and job.status in {"queued", "running"} for job in export_jobs.values()):
+            return True
+    with translation_jobs_lock:
+        if any(job.video_id == video_id and job.status in {"queued", "running"} for job in translation_jobs.values()):
+            return True
+    return False
 
 
 def update_export_job(export_job_id: str, **changes: Any) -> None:
@@ -488,15 +726,22 @@ def read_original_cues(project_dir: Path) -> list[dict[str, str]]:
     return parse_srt(original_path.read_text(encoding="utf-8"))
 
 
+def write_original_srt(project_dir: Path, original: list[dict[str, str]], sources: list[str]) -> Path:
+    return write_srt_texts(project_dir / "original.srt", original, sources, "sources")
+
+
 def write_translated_srt(project_dir: Path, original: list[dict[str, str]], translations: list[str]) -> Path:
-    if len(translations) != len(original):
-        raise HTTPException(status_code=400, detail=f"Expected {len(original)} translations, got {len(translations)}")
+    return write_srt_texts(project_dir / "zh-CN.srt", original, translations, "translations")
+
+
+def write_srt_texts(path: Path, original: list[dict[str, str]], texts: list[str], label: str) -> Path:
+    if len(texts) != len(original):
+        raise HTTPException(status_code=400, detail=f"Expected {len(original)} {label}, got {len(texts)}")
     lines: list[str] = []
-    for cue, translation in zip(original, translations, strict=True):
-        lines.extend([cue["index"], cue["timing"], translation.strip(), ""])
-    output_path = project_dir / "zh-CN.srt"
-    output_path.write_text("\n".join(lines), encoding="utf-8")
-    return output_path
+    for cue, text in zip(original, texts, strict=True):
+        lines.extend([cue["index"], cue["timing"], text.strip(), ""])
+    path.write_text("\n".join(lines), encoding="utf-8")
+    return path
 
 
 def read_subtitle_style(project_dir: Path) -> SubtitleStyle:
@@ -507,7 +752,11 @@ def read_subtitle_style(project_dir: Path) -> SubtitleStyle:
         data = json.loads(style_path.read_text(encoding="utf-8"))
     except json.JSONDecodeError:
         return DEFAULT_SUBTITLE_STYLE
+    if not isinstance(data, dict):
+        return DEFAULT_SUBTITLE_STYLE
     try:
+        if "version" not in data:
+            data = migrate_legacy_subtitle_style(data)
         return normalize_subtitle_style(SubtitleStyle(**data))
     except Exception:
         return DEFAULT_SUBTITLE_STYLE
@@ -519,15 +768,29 @@ def write_subtitle_style(project_dir: Path, style: SubtitleStyle) -> Path:
     return output_path
 
 
+def migrate_legacy_subtitle_style(data: dict[str, Any]) -> dict[str, Any]:
+    old_default = {"fontSize": 12, "textColor": "#FFFFFF", "outline": 3, "shadow": 1, "bottomMargin": 24}
+    if all(data.get(key) == value for key, value in old_default.items()):
+        return DEFAULT_SUBTITLE_STYLE.model_dump()
+    migrated = dict(data)
+    migrated["version"] = 2
+    migrated["fontSize"] = int(round(float(migrated.get("fontSize", 12)) * 2))
+    migrated["outline"] = int(round(float(migrated.get("outline", 0)) * 2))
+    migrated["shadow"] = int(round(float(migrated.get("shadow", 0)) * 2))
+    migrated["bottomMargin"] = int(round(float(migrated.get("bottomMargin", 24)) * 2))
+    return migrated
+
+
 def normalize_subtitle_style(style: SubtitleStyle) -> SubtitleStyle:
     color = style.textColor.strip()
     if not is_hex_color(color):
         raise HTTPException(status_code=400, detail="textColor must be a hex color like #FFFFFF")
     return SubtitleStyle(
-        fontSize=max(8, min(24, int(style.fontSize))),
+        version=2,
+        fontSize=max(8, min(96, int(style.fontSize))),
         textColor=color.upper(),
-        outline=max(0, min(12, int(style.outline))),
-        shadow=max(0, min(12, int(style.shadow))),
+        outline=max(0, min(24, int(style.outline))),
+        shadow=max(0, min(24, int(style.shadow))),
         bottomMargin=max(0, min(400, int(style.bottomMargin))),
     )
 
@@ -543,6 +806,8 @@ def write_ass_subtitles(
     original: list[dict[str, str]],
     translations: list[str],
     style: SubtitleStyle,
+    video_width: int,
+    video_height: int,
 ) -> Path:
     if len(translations) != len(original):
         raise HTTPException(status_code=400, detail=f"Expected {len(original)} translations, got {len(translations)}")
@@ -553,23 +818,28 @@ def write_ass_subtitles(
         "WrapStyle: 2",
         "ScaledBorderAndShadow: yes",
         "YCbCr Matrix: TV.709",
-        "PlayResX: 1920",
-        "PlayResY: 1080",
+        f"PlayResX: {video_width}",
+        f"PlayResY: {video_height}",
         "",
         "[V4+ Styles]",
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-        f"Style: Default,Arial,{style.fontSize},{ass_color(style.textColor)},{ass_color(style.textColor)},&H80000000,&H80000000,0,0,0,0,100,100,0,0,1,{style.outline},{style.shadow},2,40,40,{style.bottomMargin},1",
+        f"Style: Default,{SUBTITLE_FONT},{style.fontSize},{ass_color(style.textColor)},{ass_color(style.textColor)},&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,{style.outline},{style.shadow},2,40,40,{style.bottomMargin},1",
         "",
         "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
     ]
     for cue, translation in zip(original, translations, strict=True):
         start, end = cue["timing"].split("-->", maxsplit=1)
+        subtitle_text = bilingual_subtitle_text(cue["text"], translation)
         lines.append(
-            f"Dialogue: 0,{ass_timestamp(start.strip())},{ass_timestamp(end.strip())},Default,,0,0,0,,{ass_escape(translation.strip())}"
+            f"Dialogue: 0,{ass_timestamp(start.strip())},{ass_timestamp(end.strip())},Default,,0,0,0,,{ass_escape(subtitle_text)}"
         )
     output_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return output_path
+
+
+def bilingual_subtitle_text(source: str, translation: str) -> str:
+    return "\n".join(part.strip() for part in (source, translation) if part.strip())
 
 
 def ass_color(hex_color: str) -> str:
@@ -724,6 +994,40 @@ def probe_media_duration(project_dir: Path, input_name: str) -> float | None:
     except ValueError:
         return None
     return duration if duration > 0 else None
+
+
+def probe_video_dimensions(project_dir: Path, input_name: str) -> tuple[int, int] | None:
+    if shutil.which("ffprobe") is None:
+        return None
+    process = subprocess.run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=width,height",
+            "-of",
+            "csv=p=0:s=x",
+            input_name,
+        ],
+        cwd=project_dir,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    if process.returncode != 0:
+        return None
+    try:
+        width_text, height_text = process.stdout.strip().split("x", maxsplit=1)
+        width = int(width_text)
+        height = int(height_text)
+    except ValueError:
+        return None
+    if width <= 0 or height <= 0:
+        return None
+    return width, height
 
 
 def ffmpeg_progress_seconds(line: str) -> float | None:

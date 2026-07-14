@@ -32,6 +32,8 @@ Subtitlor-9000 是一个本地 MVP：把授权的 YouTube 视频下载到本地�
 │       ├── main.jsx           ✅ 根据路径选择工作台首页或项目页
 │       ├── api.js             ✅ fetch 错误响应文本解析小工具
 │       ├── styles.css         ✅ Tailwind layers、全局 reset、共享按钮/输入类
+│       ├── components/
+│       │   └── AppHeader.jsx  ✅ 跨页面顶部栏和全局导出任务弹层
 │       └── pages/
 │           ├── Workbench.jsx  ✅ 首页：创建任务、轮询任务、项目列表、日志
 │           └── ProjectPage.jsx ✅ 项目页：视频预览、字幕校对、样式编辑、导出
@@ -118,16 +120,22 @@ ProjectPage.jsx
 
 - ✅ `POST /api/jobs`：提交 URL 和源语言，返回内存 job id。
 - ✅ `GET /api/jobs/{job_id}`：返回任务状态、阶段、日志、错误和输出 video id。
+- ✅ `GET /api/tasks`：返回所有正在进行的后台任务（新建项目处理、补生成中文字幕、样式视频导出），供全局 header 任务弹层轮询。
+- ✅ `GET /api/export-jobs`：兼容性导出任务列表，仅返回正在排队或导出中的样式视频导出任务。
 - ✅ `GET /api/exports`：扫描 `exports/` 下的项目目录，返回标题、文件存在性和更新时间。
+- ✅ `DELETE /api/exports/{video_id}`：删除整个项目导出目录；若同项目存在活动后台任务则拒绝删除。
 - ✅ `GET /api/exports/{video_id}/subtitles`：返回原文/译文 cue 列表和视频 URL。
-- ✅ `POST /api/exports/{video_id}/subtitles`：按原始 cue 时间轴重写 `zh-CN.srt`；译文数量必须等于原始 cue 数。
+- ✅ `POST /api/exports/{video_id}/subtitles`：按原始 cue 时间轴重写 `zh-CN.srt`；请求包含 `sources` 时也会重写 `original.srt`。
+- ✅ `POST /api/exports/{video_id}/translation-jobs` / `GET /api/exports/{video_id}/translation-jobs/{id}`：为已有 `original.srt` 的项目后台生成缺失的 `zh-CN.srt`。
 - ✅ `GET/POST /api/exports/{video_id}/subtitle-style`：读取/保存 `subtitle-style.json`。
 - ✅ `POST /api/exports/{video_id}/styled-video`：写 `zh-CN.srt`、`subtitle-style.json`、`zh-CN.ass`，然后用 ffmpeg 输出烧录视频。
+- ✅ `POST /api/exports/{video_id}/styled-video-jobs` / `GET /api/exports/{video_id}/styled-video-jobs/{id}` / `GET /api/exports/{video_id}/styled-video-jobs/latest`：后台导出样式视频、轮询单个任务、刷新后接回当前视频最近任务。
 
 ### 前端路由
 
 - ✅ `/`：`Workbench` 首页，负责新建任务、日志和项目列表。
 - ✅ `/projects/{video_id}`：`ProjectPage` 项目页，负责视频预览、字幕逐条编辑、样式和导出。
+- ✅ `AppHeader`：跨首页和项目页复用；左侧提供品牌入口，右侧任务图标轮询并展示全局活动后台任务。
 
 `frontend/src/main.jsx` 仅根据 `window.location.pathname` 做简单分流，没有引入前端路由库。
 
