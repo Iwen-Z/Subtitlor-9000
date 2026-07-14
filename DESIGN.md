@@ -3,7 +3,7 @@ version: alpha
 name: Subtitlor Workbench
 description: Light Apple-inspired local workbench design system for subtitle processing and review.
 colors:
-  primary: "#0071E3"
+  primary: "#1D1D1F"
   background: "#F5F5F7"
   panel: "#FFFFFF"
   panelSubtle: "#F5F5F7"
@@ -15,8 +15,6 @@ colors:
   textMuted: "#6E6E73"
   sourceText: "#424245"
   logText: "#D7E1F5"
-  success: "#248A3D"
-  warning: "#BF5B00"
   danger: "#D70015"
 typography:
   body:
@@ -38,6 +36,7 @@ typography:
     fontWeight: 600
     lineHeight: 1.4
 rounded:
+  button: 6px
   input: 12px
   card: 16px
   panel: 22px
@@ -57,10 +56,15 @@ components:
   button-primary:
     backgroundColor: "{colors.primary}"
     textColor: "#FFFFFF"
-    typography: "{typography.body}"
-    rounded: "{rounded.pill}"
-    padding: "0 16px"
-    height: 38px
+    typography: "{typography.label}"
+    rounded: "{rounded.button}"
+    padding: "6px 12px"
+  button-secondary:
+    backgroundColor: "{colors.panel}"
+    textColor: "{colors.text}"
+    typography: "{typography.label}"
+    rounded: "{rounded.button}"
+    padding: "6px 12px"
   input:
     backgroundColor: "{colors.surfaceInput}"
     textColor: "{colors.text}"
@@ -86,9 +90,9 @@ The UI should show only task-relevant content: create a project, see status, ins
 
 ## Colors
 
-Use a light neutral page background with white panels. `primary` is reserved for primary actions such as creating a project, starting processing, and saving subtitles. Use semantic colors only for status feedback: saved, unsaved, error, and warning.
+Use a light neutral page background with white panels. `primary` is a dark neutral action color reserved for primary buttons such as creating a project, starting processing, and saving subtitles. Do not introduce chromatic accent colors for ordinary links, active rows, focus rings, progress bars, hover states, or passive status indicators.
 
-Logs remain on a dark console surface to preserve readability. Subtitle source text uses `sourceText`; editable translated text uses primary `text`.
+Use neutral surfaces, borders, and text for saved, unsaved, running, queued, selected, and progress states. `danger` is the only chromatic semantic color and is reserved for errors or destructive feedback. Logs remain on a dark console surface to preserve readability. Subtitle source text uses `sourceText`; editable translated text uses primary `text`.
 
 ## Typography
 
@@ -108,13 +112,13 @@ Use subtle borders and soft shadows only for major panels. Sticky bars may use a
 
 ## Shapes
 
-Use rounded panels, cards, and controls to create a calm utility feel. Primary and secondary action buttons use pill radius. Inputs and subtitle textareas use smaller rounded corners for precision.
+Use rounded panels, cards, and controls to create a calm utility feel. Buttons use a small radius and should stay lighter than panels; avoid pill buttons unless a future workflow specifically needs stronger emphasis. Inputs and subtitle textareas use smaller rounded corners for precision.
 
 ## Components
 
-Primary buttons are blue pills with white text. Secondary buttons use a subtle gray surface and border.
+Use shared project-level button classes for consistency. Primary buttons use the dark neutral action color with white text. Secondary buttons use a white surface, neutral border, and dark text. Text links should stay neutral by default and rely on placement, weight, or underline instead of accent color.
 
-Inputs use light surfaces, clear borders, and a blue focus ring. Subtitle textareas must stay resizable and readable.
+Inputs use light surfaces, clear borders, and a neutral focus ring. Subtitle textareas must stay resizable and readable.
 
 Project cards are compact buttons containing only title and essential metadata. Project metadata on the review page should be dense and property-list-like, with small spacing and minimal padding. Logs use a dark console card.
 
@@ -133,5 +137,6 @@ Do protect editing from disruptive auto-scroll.
 Don't use oversized marketing headings.
 Don't add feature-description sections that do not support the current task.
 Don't truncate subtitle text in review views.
-Don't use decorative accent colors unrelated to action or state.
+Don't use decorative accent colors. Primary actions should use the dark neutral action color; errors may use `danger`.
+Don't introduce green or orange status colors for routine saved, unsaved, running, or progress states.
 Don't add additional UI frameworks or component libraries unless the workbench outgrows the current React and Tailwind setup.

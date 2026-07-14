@@ -155,6 +155,6 @@ function PanelHead({ title, action }) {
 }
 
 function statusDotClass(status) {
-  const color = status === 'error' ? 'bg-workbench-red shadow-[0_0_0_5px_rgba(215,0,21,.12)]' : status === 'done' ? 'bg-workbench-green shadow-[0_0_0_5px_rgba(36,138,61,.12)]' : 'bg-workbench-blue shadow-[0_0_0_5px_rgba(0,113,227,.12)]';
+  const color = status === 'error' ? 'bg-workbench-red shadow-[0_0_0_5px_rgba(215,0,21,.10)]' : 'bg-workbench-muted shadow-[0_0_0_5px_rgba(0,0,0,.06)]';
   return `h-[9px] w-[9px] rounded-full ${color}`;
 }

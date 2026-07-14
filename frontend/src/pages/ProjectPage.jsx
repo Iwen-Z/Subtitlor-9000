@@ -206,7 +206,7 @@ export function ProjectPage({ videoId }) {
     <div className="flex h-screen flex-col overflow-hidden bg-workbench-bg text-workbench-text">
       <header className="shrink-0 border-b border-black/[.07] bg-white/80 backdrop-blur-xl backdrop-saturate-150">
         <div className="mx-auto flex h-12 max-w-[1280px] items-center justify-between gap-4 px-5">
-          <a className="font-bold text-workbench-blue no-underline" href="/">← 返回</a>
+          <a className="font-bold text-workbench-text no-underline transition hover:text-black" href="/">← 返回</a>
           <div className="flex items-center gap-2.5">
             <span className={saveStateClass(dirty || styleDirty, saving)}>{saving ? '保存中' : dirty || styleDirty ? '未保存' : '已保存'}</span>
             <button className="btn-secondary" disabled={!data || saving || exporting} type="button" onClick={exportStyledVideo}>{exporting ? '导出中' : '导出视频'}</button>
@@ -262,8 +262,8 @@ export function ProjectPage({ videoId }) {
               字幕预览
             </div>
             {exportProgress && <ExportProgress job={exportProgress} />}
-            {exportResult?.assUrl && <a className="px-0.5 text-xs font-bold text-workbench-blue no-underline" href={exportResult.assUrl} target="_blank" rel="noreferrer">打开 ASS 字幕</a>}
-            {exportResult?.hasStyledVideo && <a className="px-0.5 text-xs font-bold text-workbench-blue no-underline" href={exportResult.styledVideoUrl} target="_blank" rel="noreferrer">打开导出视频</a>}
+            {exportResult?.assUrl && <a className="px-0.5 text-xs font-bold text-workbench-text underline decoration-black/25 underline-offset-2 transition hover:decoration-black/60" href={exportResult.assUrl} target="_blank" rel="noreferrer">打开 ASS 字幕</a>}
+            {exportResult?.hasStyledVideo && <a className="px-0.5 text-xs font-bold text-workbench-text underline decoration-black/25 underline-offset-2 transition hover:decoration-black/60" href={exportResult.styledVideoUrl} target="_blank" rel="noreferrer">打开导出视频</a>}
           </section>
         </aside>
 
@@ -278,7 +278,7 @@ export function ProjectPage({ videoId }) {
           <div className="grid min-h-0 flex-1 content-start gap-1.5 overflow-auto p-2">
             {cues.map((cue, index) => (
               <article
-                className={`cursor-pointer rounded-xl border px-2.5 py-2 transition ${index === activeIndex ? 'border-workbench-blue/30 bg-workbench-blue/[.08]' : 'border-black/[.07] bg-white hover:bg-workbench-blue/[.025]'}`}
+                className={`cursor-pointer rounded-xl border px-2.5 py-2 transition ${index === activeIndex ? 'border-black/20 bg-black/[.035]' : 'border-black/[.07] bg-white hover:bg-black/[.025]'}`}
                 key={`${cue.index}-${index}`}
                 ref={(node) => { rowRefs.current[index] = node; }}
                 onClick={() => seekToCue(index)}
@@ -287,7 +287,7 @@ export function ProjectPage({ videoId }) {
                   <span>{cue.timing}</span>
                   <span>#{index + 1}</span>
                 </div>
-                <div className="mt-1 leading-snug text-[#424245]">{cue.source}</div>
+                <div className="mt-1 leading-snug text-workbench-source">{cue.source}</div>
                 {editingIndex === index ? (
                   <div className="mt-1.5 grid gap-1.5" onClick={(event) => event.stopPropagation()}>
                     <textarea
@@ -296,7 +296,7 @@ export function ProjectPage({ videoId }) {
                       onChange={(event) => updateTranslation(index, event.target.value)}
                     />
                     <div className="flex justify-end gap-2">
-                      <button className="btn-secondary h-8 px-3 text-sm" type="button" onClick={() => setEditingIndex(null)}>完成</button>
+                      <button className="btn-secondary py-1" type="button" onClick={() => setEditingIndex(null)}>完成</button>
                     </div>
                   </div>
                 ) : (
@@ -305,7 +305,7 @@ export function ProjectPage({ videoId }) {
                       {translations[index] || '（空）'}
                     </div>
                     <div className="flex justify-end">
-                      <button className="btn-secondary h-8 px-3 text-sm" type="button" onClick={(event) => { event.stopPropagation(); setEditingIndex(index); }}>编辑</button>
+                      <button className="btn-secondary py-1" type="button" onClick={(event) => { event.stopPropagation(); setEditingIndex(index); }}>编辑</button>
                     </div>
                   </div>
                 )}
@@ -339,7 +339,7 @@ function ExportProgress({ job }) {
         aria-valuemax="100"
         aria-valuenow={Math.round(progress * 100)}
       >
-        <div className="h-full rounded-full bg-workbench-blue transition-all duration-300" style={{ width: `${progress * 100}%` }} />
+        <div className="h-full rounded-full bg-workbench-muted transition-all duration-300" style={{ width: `${progress * 100}%` }} />
       </div>
     </div>
   );
@@ -353,7 +353,7 @@ function ProjectInfoButton({ videoId, data, dirty, styleDirty, saving, exporting
     <div className="shrink-0 pt-0.5">
       <button
         aria-label="查看项目信息"
-        className="flex h-6 w-6 items-center justify-center rounded-full border border-black/[.07] bg-workbench-bg text-sm font-bold text-workbench-muted transition hover:border-workbench-blue/30 hover:bg-white hover:text-workbench-blue focus:outline-none focus:ring-4 focus:ring-workbench-blue/15"
+        className="flex h-6 w-6 items-center justify-center rounded-full border border-black/[.07] bg-workbench-bg text-sm font-bold text-workbench-muted transition hover:border-black/20 hover:bg-white hover:text-workbench-text focus:outline-none focus:ring-4 focus:ring-black/[.08]"
         type="button"
       >
         <span aria-hidden="true">i</span>
@@ -434,7 +434,7 @@ function subtitleTextStyle(style) {
 }
 
 function saveStateClass(dirty, saving) {
-  const color = saving || dirty ? 'bg-workbench-orange/10 text-workbench-orange' : 'bg-workbench-green/10 text-workbench-green';
+  const color = saving || dirty ? 'bg-black/[.08] text-workbench-text' : 'bg-black/[.04] text-workbench-muted';
   return `inline-flex min-h-8 items-center rounded-full px-3 text-sm font-bold ${color}`;
 }
 
