@@ -41,6 +41,19 @@ class Job:
     finished_at: float | None = None
 
 
+@dataclass
+class ExportJob:
+    id: str
+    video_id: str
+    status: str = "queued"
+    stage: str = "排队中"
+    progress: float = 0.0
+    error: str | None = None
+    result: dict[str, Any] | None = None
+    started_at: float = field(default_factory=time.time)
+    finished_at: float | None = None
+
+
 class JobCreate(BaseModel):
     url: str
     sourceLang: str = "en"
@@ -71,6 +84,8 @@ STYLED_VIDEO_FILENAME = "zh-CN-styled.mp4"
 
 jobs: dict[str, Job] = {}
 jobs_lock = threading.Lock()
+export_jobs: dict[str, ExportJob] = {}
+export_jobs_lock = threading.Lock()
 
 
 app = FastAPI(title="Subtitlor-9000 Workbench")
@@ -192,6 +207,42 @@ def save_subtitle_style(video_id: str, style: SubtitleStyle) -> dict[str, Any]:
 
 @app.post("/api/exports/{video_id}/styled-video")
 def create_styled_video(video_id: str, request: StyledVideoRequest) -> dict[str, Any]:
+    return create_styled_video_artifacts(video_id, request)
+
+
+@app.post("/api/exports/{video_id}/styled-video-jobs")
+def create_styled_video_job(video_id: str, request: StyledVideoRequest) -> dict[str, str]:
+    project_dir = safe_project_dir(video_id)
+    if not (project_dir / "source.mp4").exists():
+        raise HTTPException(status_code=404, detail="source.mp4 not found")
+    if shutil.which("ffmpeg") is None:
+        raise HTTPException(status_code=400, detail="Missing required command: ffmpeg")
+
+    export_job = ExportJob(id=uuid.uuid4().hex[:12], video_id=video_id)
+    with export_jobs_lock:
+        export_jobs[export_job.id] = export_job
+    thread = threading.Thread(
+        target=run_styled_video_job,
+        args=(export_job.id, video_id, request.model_dump()),
+        daemon=True,
+    )
+    thread.start()
+    return {"id": export_job.id}
+
+
+@app.get("/api/exports/{video_id}/styled-video-jobs/{export_job_id}")
+def get_styled_video_job(video_id: str, export_job_id: str) -> dict[str, Any]:
+    export_job = get_export_job_or_404(export_job_id)
+    if export_job.video_id != video_id:
+        raise HTTPException(status_code=404, detail="Export job not found")
+    return export_job_to_dict(export_job)
+
+
+def create_styled_video_artifacts(
+    video_id: str,
+    request: StyledVideoRequest,
+    progress_callback: Any | None = None,
+) -> dict[str, Any]:
     project_dir = safe_project_dir(video_id)
     source_video = project_dir / "source.mp4"
     if not source_video.exists():
@@ -199,15 +250,25 @@ def create_styled_video(video_id: str, request: StyledVideoRequest) -> dict[str,
     if shutil.which("ffmpeg") is None:
         raise HTTPException(status_code=400, detail="Missing required command: ffmpeg")
 
+    if progress_callback:
+        progress_callback(0.03, "保存字幕")
     original = read_original_cues(project_dir)
     write_translated_srt(project_dir, original, request.translations)
     style = normalize_subtitle_style(request.style)
     write_subtitle_style(project_dir, style)
+
+    if progress_callback:
+        progress_callback(0.08, "生成 ASS 字幕")
     ass_path = write_ass_subtitles(project_dir, original, request.translations, style)
     if not ffmpeg_supports_subtitle_filter():
         raise HTTPException(status_code=400, detail="Created zh-CN.ass, but this ffmpeg build does not include the subtitles filter. Install an ffmpeg build with libass support to export styled video.")
+
+    if progress_callback:
+        progress_callback(0.1, "导出视频")
     output_path = project_dir / STYLED_VIDEO_FILENAME
-    run_ffmpeg_burn_in(project_dir, source_video.name, ass_path.name, output_path.name)
+    run_ffmpeg_burn_in(project_dir, source_video.name, ass_path.name, output_path.name, progress_callback)
+    if progress_callback:
+        progress_callback(1.0, "导出完成")
     return {
         "created": True,
         "hasAss": True,
@@ -217,6 +278,41 @@ def create_styled_video(video_id: str, request: StyledVideoRequest) -> dict[str,
         "assUrl": f"/exports/{video_id}/{ASS_FILENAME}",
         "styledVideoUrl": f"/exports/{video_id}/{STYLED_VIDEO_FILENAME}",
     }
+
+
+def run_styled_video_job(export_job_id: str, video_id: str, request_data: dict[str, Any]) -> None:
+    update_export_job(export_job_id, status="running", stage="准备导出", progress=0.01)
+
+    def update_progress(progress: float, stage: str) -> None:
+        update_export_job(export_job_id, status="running", stage=stage, progress=progress)
+
+    try:
+        result = create_styled_video_artifacts(video_id, StyledVideoRequest(**request_data), update_progress)
+    except HTTPException as exc:
+        update_export_job(
+            export_job_id,
+            status="error",
+            stage="导出失败",
+            error=str(exc.detail),
+            finished_at=time.time(),
+        )
+    except Exception as exc:
+        update_export_job(
+            export_job_id,
+            status="error",
+            stage="导出失败",
+            error=str(exc),
+            finished_at=time.time(),
+        )
+    else:
+        update_export_job(
+            export_job_id,
+            status="done",
+            stage="导出完成",
+            progress=1.0,
+            result=result,
+            finished_at=time.time(),
+        )
 
 
 def run_job(job_id: str) -> None:
@@ -332,6 +428,36 @@ def job_to_dict(job: Job) -> dict[str, Any]:
             "videoId": job.video_id,
             "startedAt": job.started_at,
             "finishedAt": job.finished_at,
+        }
+
+
+def get_export_job_or_404(export_job_id: str) -> ExportJob:
+    with export_jobs_lock:
+        export_job = export_jobs.get(export_job_id)
+    if export_job is None:
+        raise HTTPException(status_code=404, detail="Export job not found")
+    return export_job
+
+
+def update_export_job(export_job_id: str, **changes: Any) -> None:
+    with export_jobs_lock:
+        export_job = export_jobs[export_job_id]
+        for key, value in changes.items():
+            setattr(export_job, key, value)
+
+
+def export_job_to_dict(export_job: ExportJob) -> dict[str, Any]:
+    with export_jobs_lock:
+        return {
+            "id": export_job.id,
+            "videoId": export_job.video_id,
+            "status": export_job.status,
+            "stage": export_job.stage,
+            "progress": export_job.progress,
+            "error": export_job.error,
+            "result": export_job.result,
+            "startedAt": export_job.started_at,
+            "finishedAt": export_job.finished_at,
         }
 
 
@@ -471,28 +597,155 @@ def ffmpeg_supports_subtitle_filter() -> bool:
     return " subtitles " in output or " ass " in output
 
 
-def run_ffmpeg_burn_in(project_dir: Path, input_name: str, ass_name: str, output_name: str) -> None:
-    command = [
+def run_ffmpeg_burn_in(
+    project_dir: Path,
+    input_name: str,
+    ass_name: str,
+    output_name: str,
+    progress_callback: Any | None = None,
+) -> None:
+    duration = probe_media_duration(project_dir, input_name)
+    failures: list[str] = []
+    commands = ffmpeg_burn_in_commands(input_name, ass_name, output_name)
+    for index, (command, stage) in enumerate(commands):
+        if progress_callback:
+            progress_callback(0.1, stage)
+        detail = run_ffmpeg_command(project_dir, command, duration, stage, progress_callback)
+        if detail is None:
+            return
+        failures.append(detail)
+        if index < len(commands) - 1:
+            (project_dir / output_name).unlink(missing_ok=True)
+            if progress_callback:
+                progress_callback(0.1, "硬件编码失败，改用软件导出")
+
+    raise HTTPException(status_code=500, detail=(failures[-1] if failures else "ffmpeg failed")[-4000:])
+
+
+def ffmpeg_burn_in_commands(input_name: str, ass_name: str, output_name: str) -> list[tuple[list[str], str]]:
+    common = [
         "ffmpeg",
         "-y",
         "-i",
         input_name,
         "-vf",
         f"subtitles=filename='{ass_name}'",
-        "-c:v",
-        "libx264",
-        "-crf",
-        "18",
-        "-preset",
-        "veryfast",
+        "-pix_fmt",
+        "yuv420p",
+    ]
+    tail = [
         "-c:a",
         "copy",
+        "-progress",
+        "pipe:1",
+        "-stats_period",
+        "0.5",
+        "-nostats",
         output_name,
     ]
-    process = subprocess.run(command, cwd=project_dir, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    commands: list[tuple[list[str], str]] = []
+    if ffmpeg_encoder_available("h264_videotoolbox"):
+        commands.append(
+            (
+                common
+                + [
+                    "-c:v",
+                    "h264_videotoolbox",
+                    "-b:v",
+                    "8000k",
+                    "-profile:v",
+                    "high",
+                    "-prio_speed",
+                    "1",
+                ]
+                + tail,
+                "硬件导出视频",
+            )
+        )
+    commands.append((common + ["-c:v", "libx264", "-crf", "18", "-preset", "veryfast"] + tail, "导出视频"))
+    return commands
+
+
+def ffmpeg_encoder_available(encoder_name: str) -> bool:
+    process = subprocess.run(["ffmpeg", "-hide_banner", "-encoders"], text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    return encoder_name in (process.stdout + process.stderr)
+
+
+def run_ffmpeg_command(
+    project_dir: Path,
+    command: list[str],
+    duration: float | None,
+    stage: str,
+    progress_callback: Any | None,
+) -> str | None:
+    process = subprocess.Popen(
+        command,
+        cwd=project_dir,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        bufsize=1,
+    )
+    assert process.stdout is not None
+    output_tail: list[str] = []
+    for raw_line in process.stdout:
+        line = raw_line.strip()
+        if line:
+            output_tail.append(line)
+            output_tail = output_tail[-80:]
+        if not progress_callback or not duration:
+            continue
+        seconds = ffmpeg_progress_seconds(line)
+        if seconds is not None:
+            progress_callback(min(0.99, 0.1 + (seconds / duration * 0.89)), stage)
+        elif line == "progress=end":
+            progress_callback(1.0, "导出完成")
+
+    return_code = process.wait()
+    if return_code == 0:
+        return None
+    return "\n".join(output_tail).strip() or "ffmpeg failed"
+
+
+def probe_media_duration(project_dir: Path, input_name: str) -> float | None:
+    if shutil.which("ffprobe") is None:
+        return None
+    process = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", input_name],
+        cwd=project_dir,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
     if process.returncode != 0:
-        detail = (process.stderr or process.stdout or "ffmpeg failed").strip()
-        raise HTTPException(status_code=500, detail=detail[-4000:])
+        return None
+    try:
+        duration = float(process.stdout.strip())
+    except ValueError:
+        return None
+    return duration if duration > 0 else None
+
+
+def ffmpeg_progress_seconds(line: str) -> float | None:
+    key, separator, value = line.partition("=")
+    if not separator:
+        return None
+    if key in {"out_time_ms", "out_time_us"}:
+        try:
+            return max(0.0, int(value) / 1_000_000)
+        except ValueError:
+            return None
+    if key == "out_time":
+        return parse_ffmpeg_time(value)
+    return None
+
+
+def parse_ffmpeg_time(value: str) -> float | None:
+    try:
+        hours, minutes, seconds = value.split(":", maxsplit=2)
+        return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+    except ValueError:
+        return None
 
 
 def frontend_index() -> str:

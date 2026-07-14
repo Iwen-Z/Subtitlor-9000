@@ -18,6 +18,8 @@ export function ProjectPage({ videoId }) {
   });
   const [styleDirty, setStyleDirty] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [exportJobId, setExportJobId] = useState(null);
+  const [exportProgress, setExportProgress] = useState(null);
   const [exportResult, setExportResult] = useState(null);
   const videoRef = useRef(null);
   const rowRefs = useRef([]);
@@ -36,6 +38,53 @@ export function ProjectPage({ videoId }) {
     window.addEventListener('beforeunload', warnBeforeUnload);
     return () => window.removeEventListener('beforeunload', warnBeforeUnload);
   }, [dirty, styleDirty]);
+
+  useEffect(() => {
+    if (!exportJobId) return undefined;
+    let cancelled = false;
+    let timer = null;
+
+    async function pollExportJob() {
+      let response;
+      try {
+        response = await fetch(`/api/exports/${encodeURIComponent(videoId)}/styled-video-jobs/${encodeURIComponent(exportJobId)}`);
+      } catch {
+        if (!cancelled) timer = window.setTimeout(pollExportJob, 1200);
+        return;
+      }
+      if (cancelled) return;
+      if (!response.ok) {
+        setExporting(false);
+        setExportJobId(null);
+        setError(await responseMessage(response));
+        return;
+      }
+      const job = await response.json();
+      setExportProgress(job);
+      if (job.status === 'done') {
+        setExporting(false);
+        setExportJobId(null);
+        setDirty(false);
+        setStyleDirty(false);
+        setExportResult(job.result);
+        return;
+      }
+      if (job.status === 'error') {
+        setExporting(false);
+        setExportJobId(null);
+        setError(job.error || '导出失败');
+        await loadSubtitleStyle();
+        return;
+      }
+      timer = window.setTimeout(pollExportJob, 800);
+    }
+
+    pollExportJob();
+    return () => {
+      cancelled = true;
+      if (timer) window.clearTimeout(timer);
+    };
+  }, [exportJobId, videoId]);
 
   const cues = useMemo(() => {
     return (data?.cues || []).map((cue) => ({ ...cue, ...parseTiming(cue.timing) }));
@@ -104,21 +153,21 @@ export function ProjectPage({ videoId }) {
     setExporting(true);
     setError(null);
     setExportResult(null);
-    const response = await fetch(`/api/exports/${encodeURIComponent(videoId)}/styled-video`, {
+    setExportProgress({ status: 'queued', stage: '准备导出', progress: 0 });
+    const response = await fetch(`/api/exports/${encodeURIComponent(videoId)}/styled-video-jobs`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ translations, style: subtitleStyle }),
     });
-    setExporting(false);
     if (!response.ok) {
+      setExporting(false);
+      setExportProgress(null);
       await loadSubtitleStyle();
       setError(await responseMessage(response));
       return;
     }
     const payload = await response.json();
-    setDirty(false);
-    setStyleDirty(false);
-    setExportResult(payload);
+    setExportJobId(payload.id);
   }
 
   function syncActiveCue() {
@@ -212,6 +261,7 @@ export function ProjectPage({ videoId }) {
             <div className="mt-0.5 rounded-xl bg-workbench-console px-3 py-1.5 text-center" style={subtitlePreviewStyle(subtitleStyle)}>
               字幕预览
             </div>
+            {exportProgress && <ExportProgress job={exportProgress} />}
             {exportResult?.assUrl && <a className="px-0.5 text-xs font-bold text-workbench-blue no-underline" href={exportResult.assUrl} target="_blank" rel="noreferrer">打开 ASS 字幕</a>}
             {exportResult?.hasStyledVideo && <a className="px-0.5 text-xs font-bold text-workbench-blue no-underline" href={exportResult.styledVideoUrl} target="_blank" rel="noreferrer">打开导出视频</a>}
           </section>
@@ -264,6 +314,33 @@ export function ProjectPage({ videoId }) {
           </div>
         </section>
       </main>
+    </div>
+  );
+}
+
+function ExportProgress({ job }) {
+  const progress = Math.min(1, Math.max(0, Number(job.progress || 0)));
+  const value = Math.round(progress * 1000) / 10;
+  const valueText = Number.isInteger(value) ? String(value) : value.toFixed(1);
+  const isActive = job.status === 'queued' || job.status === 'running';
+  const label = job.stage || (isActive ? '导出中' : '导出完成');
+
+  return (
+    <div className="grid gap-1 rounded-xl border border-black/[.07] bg-workbench-bg p-2.5" aria-live="polite">
+      <div className="flex items-center justify-between gap-3 text-xs font-bold">
+        <span>{label}</span>
+        <span className="text-workbench-muted">{valueText}%</span>
+      </div>
+      <div
+        className="h-2 overflow-hidden rounded-full bg-black/10"
+        role="progressbar"
+        aria-label="导出视频进度"
+        aria-valuemin="0"
+        aria-valuemax="100"
+        aria-valuenow={Math.round(progress * 100)}
+      >
+        <div className="h-full rounded-full bg-workbench-blue transition-all duration-300" style={{ width: `${progress * 100}%` }} />
+      </div>
     </div>
   );
 }
