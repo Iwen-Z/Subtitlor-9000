@@ -216,7 +216,10 @@ def delete_export(video_id: str) -> dict[str, Any]:
     project_dir = safe_project_dir(video_id)
     if has_active_project_tasks(video_id):
         raise HTTPException(status_code=409, detail="Project has active background tasks")
-    shutil.rmtree(project_dir)
+    try:
+        shutil.rmtree(project_dir)
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail="Failed to delete project directory") from exc
     return {"deleted": True, "videoId": video_id}
 
 
