@@ -74,6 +74,28 @@ class Unit:
     start: int
     end: int
     sound: bool
+    word_timed: bool = False
+
+
+def asr_units(words):
+    units = []
+    prefix = []
+    for start, end, text in words:
+        # A model may assign no duration to a function word. Keep the text, but
+        # do not expose it as a possible zero-duration subtitle to the translator.
+        if start == end:
+            if units and units[-1].end == start:
+                last = units.pop()
+                units.append(Unit(last.text + ' ' + text, last.start, last.end, False, True))
+            else:
+                prefix.append(text)
+            continue
+        units.append(Unit(' '.join([*prefix, text]), start, end, False, True))
+        prefix.clear()
+    if prefix and units:
+        last = units.pop()
+        units.append(Unit(' '.join([last.text, *prefix]), last.start, last.end, False, True))
+    return units
 
 
 def source_units(cues, duration_ms):
@@ -125,7 +147,8 @@ def source_units(cues, duration_ms):
 
 
 def required_cut(left, right):
-    return left.end < right.start or left.sound or right.sound
+    gap = right.start - left.end
+    return (gap >= 700 if left.word_timed and right.word_timed else gap > 0) or left.sound or right.sound
 
 
 def batches(units, limit=180):
@@ -187,14 +210,51 @@ def decode_rows(raw, size, cuts):
     return rows
 
 
-def translated_units(cues, translator, duration_ms=None, *, reference=None):
-    units = source_units(cues, duration_ms)
+def batch_prompt(units, i, end, reference):
+    batch = units[i:end]
+    cuts = {j for j in range(1, len(batch)) if required_cut(batch[j - 1], batch[j])} | {len(batch)}
+    prompt = segment_prompt(batch, cuts, ' '.join(u.text for u in units[max(0, i - 24):i]),
+                            ' '.join(u.text for u in units[end:end + 24]), reference)
+    return prompt, cuts
+
+
+def translation_ranges(units, cues, reference):
+    if not reference:
+        yield from batches(units)
+        return
+    cue_ends = {span(cue)[1] for cue in cues}
+    i = 0
+    while i < len(units):
+        low, high = i, min(i + 180, len(units))
+        while low < high:
+            mid = (low + high + 1) // 2
+            prompt, _ = batch_prompt(units, i, mid, reference)
+            if len(prompt) <= 3000:
+                low = mid
+            else:
+                high = mid - 1
+        if low == i:
+            raise SubtitleError('Reference and context for one source word exceed the translation budget')
+        end = low
+        if end < len(units):
+            for j in range(end, i + (end - i) // 2, -1):
+                boundary = units[j - 1].end in cue_ends or required_cut(units[j - 1], units[j])
+                # Right context can grow when a batch ends earlier.
+                if boundary and len(batch_prompt(units, i, j, reference)[0]) <= 3000:
+                    end = j
+                    break
+        yield i, end
+        i = end
+
+
+def translated_units(cues, translator, duration_ms=None, *, reference=None, words=None):
+    units = asr_units(words) if words is not None else source_units(cues, duration_ms)
     if not units:
         raise SubtitleError('No timed source text to translate')
-    ranges = list(batches(units))
+    ranges = list(translation_ranges(units, cues, reference))
     for number, (i, end) in enumerate(ranges, 1):
         batch = units[i:end]
-        cuts = {j for j in range(1,len(batch)) if required_cut(batch[j-1], batch[j])} | {len(batch)}
+        prompt, cuts = batch_prompt(units, i, end, reference)
         if translator.name == 'mock':
             rows, start = [], 0
             for j, unit in enumerate(batch, 1):
@@ -202,8 +262,6 @@ def translated_units(cues, translator, duration_ms=None, *, reference=None):
                     rows.append({'last': j, 'zh': '[待翻译] ' + ' '.join(u.text for u in batch[start:j])})
                     start = j
         else:
-            prompt = segment_prompt(batch, cuts, ' '.join(u.text for u in units[max(0,i-24):i]),
-                                    ' '.join(u.text for u in units[end:end+24]), reference)
             try:
                 raw = translator.request_json(prompt)
                 try:
@@ -225,9 +283,9 @@ def translated_units(cues, translator, duration_ms=None, *, reference=None):
             start = last
 
 
-def translated_blocks(cues, translator, duration_ms=None, *, reference=None):
+def translated_blocks(cues, translator, duration_ms=None, *, reference=None, words=None):
     pending = None
-    for cue in translated_units(cues, translator, duration_ms, reference=reference):
+    for cue in translated_units(cues, translator, duration_ms, reference=reference, words=words):
         # A short response like “是的，很幸福” should not flash for half a second
         # if it fits in the neighbouring spoken subtitle without crossing a pause.
         if (pending and not required_cut(pending, cue)

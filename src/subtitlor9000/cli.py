@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import hashlib
 import json
 import os
 import re
@@ -10,12 +11,14 @@ import subprocess
 import sys
 import wave
 from array import array
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Iterable, Literal
+from typing import Literal
 
-from subtitlor9000.segmentation import SubtitleError, translated_blocks
+from .french_cues import energy_frames, pause_aligned_srt
+from .segmentation import SubtitleError, translated_blocks
 
 TranslatorMode = Literal["auto", "mock", "gemini", "openai", "pi"]
 
@@ -401,26 +404,35 @@ def transcribe_french(audio_path: Path, output_srt: Path) -> None:
     print("Transcribing audio with Parakeet Ultra (fr)...", file=sys.stderr)
     try:
         pcm = array("f")
+        levels = []
         with wave.open(str(audio_path), "rb") as audio:
+            if (audio.getframerate(), audio.getsampwidth(), audio.getnchannels()) != (16000, 2, 1):
+                raise PipelineError('Expected 16 kHz mono PCM16 for French transcription')
             while frames := audio.readframes(16000 * 30):
                 samples = array("h", frames)
                 if sys.byteorder != "little":
                     samples.byteswap()
+                levels.extend(energy_frames(samples))
                 pcm.extend(sample / 32768.0 for sample in samples)
         with transcribe_cpp.Model(str(model_path)) as model, model.session() as session:
-            result = session.run(pcm, timestamps="segment", language="fr")
+            result = session.run(pcm, timestamps="word", language="fr")
+        words = [(w.t0_ms, w.t1_ms, w.text) for w in result.words]
+        content = pause_aligned_srt(words, levels)
     except Exception as exc:
         raise PipelineError(f"French transcription failed: {exc}") from exc
 
-    cues = []
-    for segment in result.segments:
-        text = segment.text.strip()
-        if text and segment.t1_ms > segment.t0_ms >= 0:
-            timing = f"{format_srt_time(segment.t0_ms / 1000)} --> {format_srt_time(segment.t1_ms / 1000)}"
-            cues.append(f"{len(cues) + 1}\n{timing}\n{text}\n")
-    if not cues:
-        raise PipelineError("Parakeet Ultra returned no timed French subtitles.")
-    output_srt.write_text("\n".join(cues), encoding="utf-8")
+    write_word_timed_srt(output_srt, content, words)
+
+
+def write_word_timed_srt(output_srt, content, words):
+    data = content.encode('utf-8')
+    with TemporaryDirectory(dir=output_srt.parent) as temp:
+        srt = Path(temp) / 'track.srt'
+        anchors = Path(temp) / 'track.words.json'
+        srt.write_bytes(data)
+        write_json(anchors, {'srt_sha256': hashlib.sha256(data).hexdigest(), 'words': words})
+        anchors.replace(output_srt.with_suffix('.words.json'))
+        srt.replace(output_srt)
 
 
 def transcribe_with_whisper(audio_path: Path, output_srt: Path) -> None:
@@ -656,6 +668,23 @@ class PiTranslator:
         if stdin is None or stdout is None or self.process.poll() is not None:
             raise PipelineError(self._startup_error() or "Pi RPC process is not running")
 
+        # The prompt already contains its own neighbouring dialogue. Keeping earlier
+        # batches in the RPC session would defeat the reference-aware prompt budget.
+        if self.request_index:
+            reset_id = f'reset-{self.request_index}'
+            try:
+                stdin.write(json.dumps({'id': reset_id, 'type': 'new_session'}) + '\n')
+                stdin.flush()
+                for line in stdout:
+                    reply = json.loads(line)
+                    if reply.get('id') == reset_id and reply.get('type') == 'response':
+                        if not reply.get('success') or (reply.get('data') or {}).get('cancelled'):
+                            raise PipelineError('Pi could not start an independent translation request')
+                        break
+                else:
+                    raise PipelineError('Pi RPC stopped before starting a fresh session')
+            except (BrokenPipeError, ValueError) as exc:
+                raise PipelineError('Pi RPC session reset failed') from exc
         self.request_index += 1
         request_id = f"translate-{self.request_index}"
         command = {"id": request_id, "type": "prompt", "message": prompt}
@@ -850,11 +879,22 @@ def translate_srt(input_path: Path, output_path: Path, translator) -> None:
                 reference = (language, parse_srt(ref_path.read_text(encoding='utf-8-sig')))
             else:
                 print('Warning: reference.srt missing; translating the source track alone.', file=sys.stderr)
-    cues = parse_srt(input_path.read_text(encoding="utf-8-sig"))
+    source_data = input_path.read_bytes()
+    cues = parse_srt(source_data.decode('utf-8-sig'))
+    words = None
+    anchor_path = input_path.with_suffix('.words.json')
+    if metadata.get('subtitle_source') == 'local-transcription' and anchor_path.is_file():
+        try:
+            anchors = json.loads(anchor_path.read_text(encoding='utf-8'))
+            # Never reintroduce pre-edit ASR text after a workbench correction.
+            if anchors['srt_sha256'] == hashlib.sha256(source_data).hexdigest():
+                words = anchors['words']
+        except (ValueError, KeyError, TypeError, OSError) as exc:
+            raise PipelineError('Invalid ASR word timing file') from exc
     duration = probe_media_duration(input_path.parent, 'source.mp4')
     print("Translating subtitles...", file=sys.stderr)
     try:
-        blocks = translated_blocks(cues, translator, round(duration * 1000) if duration else None, reference=reference)
+        blocks = translated_blocks(cues, translator, round(duration * 1000) if duration else None, reference=reference, words=words)
         content = '\n\n'.join(f'{i}\n{timing}\n{text}' for i, (timing, text) in enumerate(blocks, 1))
     except SubtitleError as exc:
         raise PipelineError(str(exc)) from exc

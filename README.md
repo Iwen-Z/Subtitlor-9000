@@ -21,7 +21,7 @@ Flow:
 
 1. Download the video and select only tracks that YouTube lists as non-automatic. Never use YouTube’s auto-generated or auto-translated captions.
 2. Use a matching manual track as `original.srt`, or transcribe the audio locally (Handy Parakeet Ultra for French, `faster-whisper` otherwise). If another language has a manual track, keep one as `reference.srt` (prefer English) and pass only time-overlapping reference cues to the translator. The reference never supplies the Chinese timing.
-3. Read consecutive source cues together, translate by meaning into Simplified Chinese, and generate a separate non-overlapping Chinese timeline. Word positions inside a source cue are estimated, not audio-aligned.
+3. Read consecutive source cues together, translate by meaning into Simplified Chinese, and generate a separate non-overlapping Chinese timeline. Local French transcription uses ASR word timestamps and short-time audio levels to cut `original.srt` at word boundaries near pauses. Translation reuses the matching `original.words.json`; sources without matching word timing use estimates inside each cue. With a reference track, the batch size accounts for the full prompt, including the reference.
 4. Write a local upload draft.
 
 ## First-time setup
