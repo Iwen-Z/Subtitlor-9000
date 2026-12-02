@@ -4,6 +4,7 @@ import argparse
 import getpass
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -11,7 +12,10 @@ import wave
 from array import array
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Iterable, Literal
+
+from subtitlor9000.segmentation import SubtitleError, translated_blocks
 
 TranslatorMode = Literal["auto", "mock", "gemini", "openai", "pi"]
 
@@ -31,6 +35,7 @@ class VideoInfo:
     duration: int | None
     webpage_url: str
     description: str | None
+    manual_languages: tuple[str, ...] = ()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -188,7 +193,7 @@ class Pipeline:
     ) -> None:
         self.url = url
         self.export_root = export_root
-        self.translator = translator
+        self.translator: TranslatorMode = translator
         self.model = model
         self.source_lang = source_lang
 
@@ -200,20 +205,23 @@ class Pipeline:
         out_dir = self.export_root / safe_name(info.video_id)
         out_dir.mkdir(parents=True, exist_ok=True)
 
-        write_json(out_dir / "metadata.json", info.__dict__)
-        download_video_and_subtitles(self.url, out_dir, self.source_lang)
-
-        source_subtitle = find_downloaded_subtitle(out_dir, self.source_lang)
+        metadata = {**info.__dict__, 'source_lang': self.source_lang, 'subtitle_source': 'pending', 'reference_lang': None}
+        write_json(out_dir / "metadata.json", metadata)
+        download_video(self.url, out_dir)
+        primary, reference = select_manual_tracks(info.manual_languages, self.source_lang)
         original_srt = out_dir / "original.srt"
-        if source_subtitle is None:
+        has_primary = primary is not None and download_manual_track(self.url, primary, original_srt)
+        if not has_primary:
             audio_path = out_dir / "audio.wav"
             extract_audio(out_dir / "source.mp4", audio_path)
             if self.source_lang.lower().split("-")[0] == "fr":
                 transcribe_french(audio_path, original_srt)
             else:
                 transcribe_with_whisper(audio_path, original_srt)
-        else:
-            shutil.copyfile(source_subtitle, original_srt)
+        metadata['subtitle_source'] = 'youtube-manual' if has_primary else 'local-transcription'
+        if reference and download_manual_track(self.url, reference, out_dir / 'reference.srt'):
+            metadata['reference_lang'] = reference
+        write_json(out_dir / 'metadata.json', metadata)
 
         translator = build_translator(self.translator, self.model)
         try:
@@ -275,10 +283,12 @@ def fetch_info(url: str) -> VideoInfo:
         duration=data.get("duration"),
         webpage_url=webpage_url,
         description=data.get("description"),
+        manual_languages=tuple(tag for tag in (data.get('subtitles') or {})
+                               if tag != 'live_chat' and re.fullmatch(r'[a-zA-Z0-9]+(?:-[a-zA-Z0-9]+)*', tag)),
     )
 
 
-def download_video_and_subtitles(url: str, out_dir: Path, source_lang: str) -> None:
+def download_video(url: str, out_dir: Path) -> None:
     output_template = str(out_dir / "source.%(ext)s")
     base_args = yt_dlp_base_args(output_template)
 
@@ -286,6 +296,7 @@ def download_video_and_subtitles(url: str, out_dir: Path, source_lang: str) -> N
     run_command(
         base_args
         + [
+            '--no-write-subs', '--no-write-auto-subs',
             "-f",
             "bv*+ba/b",
             "--merge-output-format",
@@ -295,27 +306,35 @@ def download_video_and_subtitles(url: str, out_dir: Path, source_lang: str) -> N
         show_progress=True,
     )
 
-    sub_langs = f"{source_lang}.*,{source_lang}"
-    try:
-        print("Downloading subtitles with yt-dlp...", file=sys.stderr)
-        run_command(
-            base_args
-            + [
-                "--skip-download",
-                "--write-subs",
-                "--write-auto-subs",
-                "--sub-langs",
-                sub_langs,
-                "--sub-format",
-                "srt/vtt/best",
-                "--convert-subs",
-                "srt",
-                url,
-            ],
-            show_progress=True,
-        )
-    except PipelineError as exc:
-        print(f"Warning: subtitle download failed; falling back to transcription if available: {exc}", file=sys.stderr)
+
+def select_manual_tracks(languages: tuple[str, ...], selected: str) -> tuple[str | None, str | None]:
+    selected = selected.lower()
+    root = selected.split('-')[0]
+    matching = [tag for tag in languages if tag.lower().split('-')[0] == root]
+    primary = min(matching, key=lambda tag: (tag.lower() != selected, tag.lower() != root, tag), default=None)
+    others = [tag for tag in languages if tag not in matching]
+    reference = min(others, key=lambda tag: (tag.lower().split('-')[0] != 'en', tag), default=None)
+    return primary, reference
+
+
+def download_manual_track(url: str, language: str, destination: Path) -> bool:
+    # Never discover tracks by globbing a project containing old automatic subtitles.
+    with TemporaryDirectory(dir=destination.parent) as temp:
+        try:
+            print(f'Downloading subtitles with yt-dlp (manual: {language})...', file=sys.stderr)
+            run_command(yt_dlp_base_args(str(Path(temp) / 'track.%(ext)s')) + [
+                '--skip-download', '--write-subs', '--no-write-auto-subs', '--sub-langs', language,
+                '--sub-format', 'srt/vtt/best', '--convert-subs', 'srt', url,
+            ], show_progress=True)
+            track = Path(temp) / f'track.{language}.srt'
+            if track.is_file():
+                parse_srt(track.read_text(encoding='utf-8-sig'))
+                track.replace(destination)
+                return True
+        except PipelineError:
+            pass
+    print(f'Warning: manual {language} subtitles unavailable; not using this track.', file=sys.stderr)
+    return False
 
 
 def yt_dlp_base_args(output_template: str) -> list[str]:
@@ -324,18 +343,6 @@ def yt_dlp_base_args(output_template: str) -> list[str]:
     if node_path:
         args.extend(["--js-runtimes", f"node:{node_path}"])
     return args
-
-
-def find_downloaded_subtitle(out_dir: Path, source_lang: str) -> Path | None:
-    language = source_lang.lower()
-    variants = []
-    for path in sorted(out_dir.glob("source.*.srt")):
-        tag = path.name[len("source."):-len(".srt")].lower()
-        if tag == language:
-            return path
-        if tag.startswith(language + "-"):
-            variants.append(path)
-    return variants[0] if variants else None
 
 
 def extract_audio(video_path: Path, audio_path: Path) -> None:
@@ -512,7 +519,9 @@ class GeminiTranslator:
         return results
 
     def _translate_chunk(self, texts: list[str]) -> list[str]:
-        prompt = build_translation_prompt(texts)
+        return parse_translation_response(self.request_json(build_translation_prompt(texts)), len(texts), "Gemini")
+
+    def request_json(self, prompt: str) -> str:
         response = self.client.models.generate_content(
             model=self.model,
             contents=prompt,
@@ -521,7 +530,7 @@ class GeminiTranslator:
                 response_mime_type="application/json",
             ),
         )
-        return parse_translation_response(response.text or "", len(texts), "Gemini")
+        return response.text or ""
 
 
 def get_gemini_api_key() -> str:
@@ -606,6 +615,9 @@ class PiTranslator:
             )
             midpoint = len(texts) // 2
             return self._translate_chunk(texts[:midpoint]) + self._translate_chunk(texts[midpoint:])
+
+    def request_json(self, prompt: str) -> str:
+        return self._prompt(prompt)
 
     def _prompt(self, prompt: str) -> str:
         stdin = self.process.stdin
@@ -703,16 +715,18 @@ class OpenAITranslator:
         return results
 
     def _translate_chunk(self, texts: list[str]) -> list[str]:
+        return parse_translation_response(self.request_json(build_translation_prompt(texts)), len(texts), "OpenAI")
+
+    def request_json(self, prompt: str) -> str:
         response = self.client.chat.completions.create(
             model=self.model,
             temperature=0,
             messages=[
                 {"role": "system", "content": "You are a precise subtitle translator."},
-                {"role": "user", "content": build_translation_prompt(texts)},
+                {"role": "user", "content": prompt},
             ],
         )
-        content = response.choices[0].message.content or ""
-        return parse_translation_response(content, len(texts), "OpenAI")
+        return response.choices[0].message.content or ""
 
 
 def build_translation_prompt(texts: list[str]) -> str:
@@ -750,14 +764,52 @@ def chunks(items: list[str], size: int) -> Iterable[list[str]]:
         yield items[start : start + size]
 
 
-def translate_srt(input_path: Path, output_path: Path, translator) -> None:
-    cues = parse_srt(input_path.read_text(encoding="utf-8"))
-    translated = translator.translate_many([cue["text"] for cue in cues])
+def probe_media_duration(project_dir: Path, input_name: str) -> float | None:
+    if shutil.which("ffprobe") is None:
+        return None
+    process = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", input_name],
+        cwd=project_dir,
+        text=True,
+        capture_output=True,
+    )
+    if process.returncode != 0:
+        return None
+    try:
+        duration = float(process.stdout.strip())
+    except ValueError:
+        return None
+    return duration if duration > 0 else None
 
-    lines: list[str] = []
-    for cue, zh_text in zip(cues, translated, strict=True):
-        lines.extend([cue["index"], cue["timing"], zh_text, ""])
-    output_path.write_text("\n".join(lines), encoding="utf-8")
+
+def translate_srt(input_path: Path, output_path: Path, translator) -> None:
+    project = input_path.parent
+    metadata_path = project / 'metadata.json'
+    try:
+        metadata = json.loads(metadata_path.read_text(encoding='utf-8')) if metadata_path.exists() else {}
+    except (OSError, ValueError) as exc:
+        raise PipelineError('无法读取项目元数据，不能确认字幕来源。') from exc
+    if not isinstance(metadata, dict):
+        raise PipelineError('项目元数据格式无效，不能确认字幕来源。')
+    reference = None
+    if metadata.get('webpage_url') or metadata.get('subtitle_source') or any(project.glob('source.*.srt')):
+        if metadata.get('subtitle_source') not in ('youtube-manual', 'local-transcription'):
+            raise PipelineError('原字幕来源未经确认。请用视频链接和源语言重新处理，不会使用旧的 YouTube 自动字幕。')
+        if language := metadata.get('reference_lang'):
+            ref_path = project / 'reference.srt'
+            if ref_path.is_file():
+                reference = (language, parse_srt(ref_path.read_text(encoding='utf-8-sig')))
+            else:
+                print('Warning: reference.srt missing; translating the source track alone.', file=sys.stderr)
+    cues = parse_srt(input_path.read_text(encoding="utf-8-sig"))
+    duration = probe_media_duration(input_path.parent, 'source.mp4')
+    print("Translating subtitles...", file=sys.stderr)
+    try:
+        blocks = translated_blocks(cues, translator, round(duration * 1000) if duration else None, reference=reference)
+        content = '\n\n'.join(f'{i}\n{timing}\n{text}' for i, (timing, text) in enumerate(blocks, 1))
+    except SubtitleError as exc:
+        raise PipelineError(str(exc)) from exc
+    output_path.write_text(content + '\n', encoding='utf-8')
 
 
 def parse_srt(content: str) -> list[dict[str, str]]:
@@ -766,7 +818,7 @@ def parse_srt(content: str) -> list[dict[str, str]]:
     cues: list[dict[str, str]] = []
     for block in blocks:
         lines = block.split("\n")
-        if len(lines) < 3 or "-->" not in lines[1]:
+        if len(lines) < 2 or "-->" not in lines[1]:
             continue
         cues.append(
             {

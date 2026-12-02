@@ -24,10 +24,13 @@ from subtitlor9000.cli import (
     build_translator,
     load_config,
     parse_srt,
+    probe_media_duration,
     resolve_model,
     resolve_translator,
     translate_srt,
 )
+
+from .segmentation import aligned_rows
 
 EXPORT_ROOT = Path("exports")
 FRONTEND_DIST = Path(__file__).with_name("static")
@@ -92,8 +95,7 @@ class SubtitleStyle(BaseModel):
     bottomMargin: int = 36
 
 
-class StyledVideoRequest(BaseModel):
-    translations: list[str]
+class StyledVideoRequest(SubtitleSave):
     style: SubtitleStyle
 
 
@@ -196,29 +198,17 @@ def delete_export(video_id: str) -> dict[str, Any]:
 @app.get("/api/exports/{video_id}/subtitles")
 def get_subtitles(video_id: str) -> dict[str, Any]:
     project_dir = safe_project_dir(video_id)
-    original_path = project_dir / "original.srt"
-    if not original_path.exists():
-        raise HTTPException(status_code=404, detail="original.srt not found")
-    original = parse_srt(original_path.read_text(encoding="utf-8"))
-    translated_path = project_dir / "zh-CN.srt"
-    translated = parse_srt(translated_path.read_text(encoding="utf-8")) if translated_path.exists() else []
+    original = read_original_cues(project_dir)
+    translated = translation_template(project_dir, original)
     metadata = read_metadata(project_dir)
-    cues = []
-    for index, cue in enumerate(original):
-        zh_text = translated[index]["text"] if index < len(translated) else ""
-        cues.append(
-            {
-                "index": cue["index"],
-                "timing": cue["timing"],
-                "source": cue["text"],
-                "translation": zh_text,
-            }
-        )
+    cues = aligned_rows(original, translated)
     return {
         "videoId": video_id,
         "title": metadata.get("title") or video_id,
         "videoUrl": f"/exports/{video_id}/source.mp4",
         "cues": cues,
+        "sources": [cue["text"] for cue in original],
+        "translations": [cue["text"] for cue in translated],
     }
 
 
@@ -226,10 +216,8 @@ def get_subtitles(video_id: str) -> dict[str, Any]:
 def save_subtitles(video_id: str, request: SubtitleSave) -> dict[str, Any]:
     project_dir = safe_project_dir(video_id)
     original = read_original_cues(project_dir)
-    if request.sources is not None:
-        write_original_srt(project_dir, original, request.sources)
-    write_translated_srt(project_dir, original, request.translations)
-    return {"saved": True, "path": str(project_dir / "zh-CN.srt"), "count": len(original)}
+    translated = save_tracks(project_dir, original, request)
+    return {"saved": True, "path": str(project_dir / "zh-CN.srt"), "count": len(translated)}
 
 
 @app.post("/api/exports/{video_id}/translation-jobs")
@@ -330,14 +318,14 @@ def create_styled_video_artifacts(
     if progress_callback:
         progress_callback(0.03, "保存字幕")
     original = read_original_cues(project_dir)
-    write_translated_srt(project_dir, original, request.translations)
+    translated = save_tracks(project_dir, original, request)
     style = normalize_subtitle_style(request.style)
     write_subtitle_style(project_dir, style)
 
     if progress_callback:
         progress_callback(0.08, "生成 ASS 字幕")
     video_width, video_height = probe_video_dimensions(project_dir, source_video.name) or (1920, 1080)
-    ass_path = write_ass_subtitles(project_dir, original, request.translations, style, video_width, video_height)
+    ass_path = write_ass_subtitles(project_dir, original, translated, style, video_width, video_height)
     if not ffmpeg_supports_subtitle_filter():
         raise HTTPException(status_code=400, detail="Created zh-CN.ass, but this ffmpeg build does not include the subtitles filter. Install an ffmpeg build with libass support to export styled video.")
 
@@ -508,7 +496,7 @@ def infer_stage(line: str) -> str | None:
         return "Loading Whisper model"
     if "Transcribing audio" in line or "Whisper transcription" in line:
         return "Transcribing audio"
-    if "Pi translation" in line:
+    if "Pi translation" in line or line.startswith("Translating subtitles"):
         return "Translating subtitles"
     if line.startswith("Done: "):
         return "Done"
@@ -726,12 +714,39 @@ def read_original_cues(project_dir: Path) -> list[dict[str, str]]:
     return parse_srt(original_path.read_text(encoding="utf-8"))
 
 
+def translation_template(project_dir: Path, original: list[dict[str, str]]) -> list[dict[str, str]]:
+    path = project_dir / 'zh-CN.srt'
+    if path.exists():
+        return parse_srt(path.read_text(encoding='utf-8'))
+    return [dict(cue, text='') for cue in original]
+
+
+def save_tracks(project_dir: Path, original: list[dict[str, str]], request: SubtitleSave) -> list[dict[str, str]]:
+    translated = translation_template(project_dir, original)
+    for label, track, texts in [('sources', original, request.sources), ('translations', translated, request.translations)]:
+        if texts is None:
+            continue
+        if len(texts) != len(track):
+            raise HTTPException(status_code=400, detail=f'Expected {len(track)} {label}, got {len(texts)}')
+        if any(any(not line.strip() for line in text.strip().splitlines()) for text in texts):
+            raise HTTPException(status_code=400, detail=f'Blank lines inside {label} would split an SRT cue')
+    if request.sources is not None and request.sources != [c['text'] for c in original]:
+        write_original_srt(project_dir, original, request.sources)
+        for cue, text in zip(original, request.sources, strict=True):
+            cue['text'] = text.strip()
+    if request.translations != [c['text'] for c in translated]:
+        write_translated_srt(project_dir, translated, request.translations)
+        for cue, text in zip(translated, request.translations, strict=True):
+            cue['text'] = text.strip()
+    return translated
+
+
 def write_original_srt(project_dir: Path, original: list[dict[str, str]], sources: list[str]) -> Path:
     return write_srt_texts(project_dir / "original.srt", original, sources, "sources")
 
 
-def write_translated_srt(project_dir: Path, original: list[dict[str, str]], translations: list[str]) -> Path:
-    return write_srt_texts(project_dir / "zh-CN.srt", original, translations, "translations")
+def write_translated_srt(project_dir: Path, translated: list[dict[str, str]], translations: list[str]) -> Path:
+    return write_srt_texts(project_dir / "zh-CN.srt", translated, translations, "translations")
 
 
 def write_srt_texts(path: Path, original: list[dict[str, str]], texts: list[str], label: str) -> Path:
@@ -804,13 +819,11 @@ def is_hex_color(value: str) -> bool:
 def write_ass_subtitles(
     project_dir: Path,
     original: list[dict[str, str]],
-    translations: list[str],
+    translated: list[dict[str, str]],
     style: SubtitleStyle,
     video_width: int,
     video_height: int,
 ) -> Path:
-    if len(translations) != len(original):
-        raise HTTPException(status_code=400, detail=f"Expected {len(original)} translations, got {len(translations)}")
     output_path = project_dir / ASS_FILENAME
     lines = [
         "[Script Info]",
@@ -828,9 +841,11 @@ def write_ass_subtitles(
         "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
     ]
-    for cue, translation in zip(original, translations, strict=True):
-        start, end = cue["timing"].split("-->", maxsplit=1)
-        subtitle_text = bilingual_subtitle_text(cue["text"], translation)
+    for row in aligned_rows(original, translated):
+        start, end = row['timing'].split('-->')
+        source = '\n'.join(original[i]['text'] for i in row['sourceIndices'])
+        translation = '\n'.join(translated[i]['text'] for i in row['translationIndices'])
+        subtitle_text = bilingual_subtitle_text(source, translation)
         lines.append(
             f"Dialogue: 0,{ass_timestamp(start.strip())},{ass_timestamp(end.strip())},Default,,0,0,0,,{ass_escape(subtitle_text)}"
         )
@@ -975,25 +990,6 @@ def run_ffmpeg_command(
     if return_code == 0:
         return None
     return "\n".join(output_tail).strip() or "ffmpeg failed"
-
-
-def probe_media_duration(project_dir: Path, input_name: str) -> float | None:
-    if shutil.which("ffprobe") is None:
-        return None
-    process = subprocess.run(
-        ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", input_name],
-        cwd=project_dir,
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    if process.returncode != 0:
-        return None
-    try:
-        duration = float(process.stdout.strip())
-    except ValueError:
-        return None
-    return duration if duration > 0 else None
 
 
 def probe_video_dimensions(project_dir: Path, input_name: str) -> tuple[int, int] | None:

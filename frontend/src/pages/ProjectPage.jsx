@@ -107,8 +107,13 @@ export function ProjectPage({ videoId }) {
   }, [exportJobId, videoId]);
 
   const cues = useMemo(() => {
-    return (data?.cues || []).map((cue, index) => ({ ...cue, source: sources[index] ?? cue.source, ...parseTiming(cue.timing) }));
-  }, [data, sources]);
+    return (data?.cues || []).map((cue) => ({
+      ...cue,
+      source: cue.sourceIndices.map((i) => sources[i]).filter(Boolean).join('\n'),
+      translation: cue.translationIndices.map((i) => translations[i]).filter(Boolean).join('\n'),
+      ...parseTiming(cue.timing),
+    }));
+  }, [data, sources, translations]);
 
   async function loadSubtitles() {
     const response = await fetch(`/api/exports/${encodeURIComponent(videoId)}/subtitles`);
@@ -118,8 +123,8 @@ export function ProjectPage({ videoId }) {
     }
     const nextData = await response.json();
     setData(nextData);
-    setSources(nextData.cues.map((cue) => cue.source || ''));
-    setTranslations(nextData.cues.map((cue) => cue.translation || ''));
+    setSources(nextData.sources);
+    setTranslations(nextData.translations);
     document.title = `${nextData.title} - 字幕校对`;
     await loadSubtitleStyle();
     await loadLatestExportJob();
@@ -210,7 +215,7 @@ export function ProjectPage({ videoId }) {
     const response = await fetch(`/api/exports/${encodeURIComponent(videoId)}/styled-video-jobs`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ translations, style: subtitleStyle }),
+      body: JSON.stringify({ sources, translations, style: subtitleStyle }),
     });
     if (!response.ok) {
       setExporting(false);
@@ -252,7 +257,7 @@ export function ProjectPage({ videoId }) {
   const title = data?.title || '字幕校对';
   const activeCue = activeIndex === null ? null : cues[activeIndex];
   const activeSourceSubtitle = activeCue?.source || '';
-  const activeTranslatedSubtitle = activeIndex === null ? '' : translations[activeIndex] || '';
+  const activeTranslatedSubtitle = activeCue?.translation || '';
   const activeVideoSubtitle = [activeSourceSubtitle, activeTranslatedSubtitle].filter(Boolean).join('\n');
   const hasVideoSubtitle = Boolean(activeVideoSubtitle);
 
@@ -277,7 +282,7 @@ export function ProjectPage({ videoId }) {
             <h1 className="min-w-0 text-2xl font-bold leading-tight tracking-[-.02em]">{title}</h1>
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex min-w-0 flex-wrap items-center gap-2">
-                <div className="text-sm text-workbench-muted">{videoId}{data ? ` · ${data.cues.length} 条字幕` : ''}</div>
+                <div className="text-sm text-workbench-muted">{videoId}{data ? ` · ${data.translations.length} 条字幕` : ''}</div>
                 <span className={saveStateClass(dirty || styleDirty, saving)}>{saving ? '保存中' : dirty || styleDirty ? '未保存' : '已保存'}</span>
                 <ProjectInfoButton
                   data={data}
@@ -313,7 +318,7 @@ export function ProjectPage({ videoId }) {
               <div className="text-sm text-workbench-muted">时间轴 / 原文 / 中文</div>
             </div>
             <div className="flex items-center gap-2">
-              <span className="rounded-full bg-black/[.04] px-2.5 py-1 text-xs font-bold text-workbench-muted">{cues.length} 条</span>
+              <span className="rounded-full bg-black/[.04] px-2.5 py-1 text-xs font-bold text-workbench-muted">{translations.length} 条</span>
               <div className="relative">
                 <button
                   aria-expanded={isStylePopoverOpen}
@@ -349,7 +354,7 @@ export function ProjectPage({ videoId }) {
             {cues.map((cue, index) => (
               <article
                 className={`group/cue relative cursor-pointer rounded-xl border px-2.5 py-2 transition ${index === activeIndex ? 'border-black/30 bg-black/[.07] shadow-[inset_3px_0_0_rgba(0,0,0,.72)]' : 'border-black/[.07] bg-white hover:bg-black/[.025]'}`}
-                key={`${cue.index}-${index}`}
+                key={cue.timing}
                 ref={(node) => { rowRefs.current[index] = node; }}
                 onClick={() => seekToCue(index)}
               >
@@ -366,28 +371,24 @@ export function ProjectPage({ videoId }) {
                 </div>
                 {editingIndex === index ? (
                   <div className="mt-1.5 grid gap-1.5" onClick={(event) => event.stopPropagation()}>
-                    <label className="grid gap-1">
-                      <span className="text-xs font-bold text-workbench-muted">原文</span>
-                      <textarea
-                        className="textarea min-h-[64px] text-workbench-source"
-                        value={sources[index] || ''}
-                        onChange={(event) => updateSource(index, event.target.value)}
-                      />
-                    </label>
-                    <label className="grid gap-1">
-                      <span className="text-xs font-bold text-workbench-muted">中文</span>
-                      <textarea
-                        className="textarea min-h-[64px]"
-                        value={translations[index] || ''}
-                        onChange={(event) => updateTranslation(index, event.target.value)}
-                      />
-                    </label>
+                    {cue.sourceIndices.map((i) => (
+                      <label key={i} className="grid gap-1">
+                        <span className="text-xs font-bold text-workbench-muted">原文</span>
+                        <textarea className="textarea min-h-[64px] text-workbench-source" value={sources[i]} onChange={(event) => updateSource(i, event.target.value)} />
+                      </label>
+                    ))}
+                    {cue.translationIndices.map((i) => (
+                      <label key={i} className="grid gap-1">
+                        <span className="text-xs font-bold text-workbench-muted">中文</span>
+                        <textarea className="textarea min-h-[64px]" value={translations[i]} onChange={(event) => updateTranslation(i, event.target.value)} />
+                      </label>
+                    ))}
                   </div>
                 ) : (
                   <>
                     <div className="mt-1 leading-snug text-workbench-source">{cue.source}</div>
                     <div className="mt-1.5 rounded-xl bg-workbench-bg px-3 py-2 leading-snug text-workbench-text">
-                      {translations[index] || '（空）'}
+                      {cue.translation || '（空）'}
                     </div>
                   </>
                 )}
@@ -419,7 +420,7 @@ function ProjectInfoButton({ videoId, data, dirty, styleDirty, saving, exporting
         <span className="grid gap-1.5">
           <ProjectInfoRow label="状态" value={status} />
           <ProjectInfoRow label="文件" value="zh-CN.srt" />
-          <ProjectInfoRow label="字幕" value={data ? `${data.cues.length} 条` : '-'} />
+          <ProjectInfoRow label="字幕" value={data ? `${data.translations.length} 条` : '-'} />
           <ProjectInfoRow label="视频" value={video} />
           <ProjectInfoRow label="ID" value={videoId} />
         </span>

@@ -19,9 +19,9 @@ exports/<video-id>/
 
 Flow:
 
-1. Download video and available subtitles with `yt-dlp`.
-2. If no matching subtitle is available, transcribe French audio with the local Handy Parakeet Ultra model, or other languages with `faster-whisper`.
-3. Translate subtitle cues into Simplified Chinese.
+1. Download the video and select only tracks that YouTube lists as non-automatic. Never use YouTube’s auto-generated or auto-translated captions.
+2. Use a matching manual track as `original.srt`, or transcribe the audio locally (Handy Parakeet Ultra for French, `faster-whisper` otherwise). If another language has a manual track, keep one as `reference.srt` (prefer English) and pass only time-overlapping reference cues to the translator. The reference never supplies the Chinese timing.
+3. Read consecutive source cues together, translate by meaning into Simplified Chinese, and generate a separate non-overlapping Chinese timeline. Word positions inside a source cue are estimated, not audio-aligned.
 4. Write a local upload draft.
 
 ## First-time setup
@@ -57,7 +57,7 @@ For French YouTube videos, select **Français (fr)** in the workbench or pass `-
 uv sync --extra french --extra whisper
 ```
 
-French subtitles are downloaded first. Only when they are unavailable does the pipeline look for Handy's `parakeet-ultra-Q8_0.gguf` in the local Hugging Face cache. If it is stored elsewhere, set `SUBTITLOR_PARAKEET_MODEL` to the GGUF file path. No model weights are downloaded by this fallback. Chinese translation and bilingual burn-in via the workbench's **导出视频** action are unchanged.
+Manual French subtitles are downloaded first. Only when they are unavailable does the pipeline look for Handy's `parakeet-ultra-Q8_0.gguf` in the local Hugging Face cache. If it is stored elsewhere, set `SUBTITLOR_PARAKEET_MODEL` to the GGUF file path. No model weights are downloaded by this fallback. Chinese translation and bilingual burn-in via the workbench's **导出视频** action are unchanged.
 
 Configure your default translator once. To use your local Pi agent login/model setup:
 
@@ -126,7 +126,7 @@ You can still override it for one run:
 subtitlor --translator pi --model "google/gemini-1.5-flash" "https://www.youtube.com/watch?v=VIDEO_ID"
 ```
 
-Internally, the Pi backend runs Pi in RPC mode with tools and project context disabled, and asks it to return a JSON array of translated subtitle strings.
+Internally, the Pi backend runs Pi in RPC mode with tools and project context disabled. Subtitle batches return Chinese text and source-word boundaries; the program validates coverage and uses the source timing anchors to write `zh-CN.srt`.
 
 ## Gemini translation
 
@@ -173,13 +173,13 @@ The workbench lets you:
 - Open generated projects from `exports/`.
 - Enter a dedicated project review page for one video.
 - Preview `source.mp4` in the browser.
-- Generate missing Chinese subtitles for existing projects that already have `original.srt`.
+- Generate missing Chinese subtitles from a verified original. Older YouTube projects without recorded subtitle provenance can still be viewed; to generate a missing translation, process the URL again with the intended source language.
 - Review original subtitles next to Chinese subtitles.
 - Edit original and Chinese subtitle lines and save edits back to `original.srt` and `zh-CN.srt`.
 - Configure a global styled-subtitle preset for size, color, outline, shadow, and bottom position.
 - Generate `zh-CN.ass` and, when ffmpeg has libass/subtitles filter support, export `zh-CN-styled.mp4` with burned-in styled subtitles.
 
-The workbench edits subtitle text and global subtitle style. It does not edit subtitle timing yet.
+The workbench edits subtitle text and global subtitle style. It aligns the original and Chinese tracks by time for preview and bilingual burn-in; saving an edit preserves each track’s own cue boundaries. Existing one-to-one subtitle files do not require migration. Timing is not manually editable.
 
 ## Usage
 

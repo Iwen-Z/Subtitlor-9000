@@ -50,9 +50,9 @@ subtitlor <youtube-url>
   -> Pipeline.run()
       -> require yt-dlp + ffmpeg
       -> fetch_info() 写 metadata.json
-      -> download_video_and_subtitles() 写 source.mp4 与 source*.srt
-      -> find_downloaded_subtitle()，有字幕则复制为 original.srt
-      -> 无字幕时 transcribe_with_whisper() 写 audio.wav + original.srt
+      -> download_video() 写 source.mp4；select_manual_tracks() 只从非自动字幕中选轨
+      -> 有所选语言的人工轨则保存为 original.srt；否则从原声本地转录（法语 Parakeet，其余 Whisper）
+      -> 可选的其他语言人工轨写 reference.srt，仅按时间区间提供给翻译器；metadata.json 记录来源
       -> build_translator() 选择 mock / gemini / openai / pi
       -> translate_srt() 写 zh-CN.srt
       -> write_upload_draft() 写 upload-draft.md
@@ -64,6 +64,7 @@ subtitlor <youtube-url>
 exports/<video-id>/
   source.mp4
   original.srt
+  reference.srt           # 可选，仅使用 metadata.json 记录的人工参考轨
   zh-CN.srt
   metadata.json
   upload-draft.md
@@ -74,14 +75,14 @@ exports/<video-id>/
 
 ### 翻译后端接缝
 
-`src/subtitlor9000/cli.py` 内的 `build_translator()` 返回具有 `translate_many(texts: list[str]) -> list[str]` 行为的对象。现有实现：
+`src/subtitlor9000/cli.py` 的 `build_translator()` 选择翻译后端；标题翻译使用 `translate_many()`，字幕生成交由 `src/subtitlor9000/segmentation.py` 按连续文本和词级时间锚点分段。现有实现：
 
 - ✅ `MockTranslator`：本地占位翻译。
 - ✅ `GeminiTranslator`：使用 `google-genai` 和 `GEMINI_API_KEY`。
 - ✅ `OpenAITranslator`：使用 `openai` 和 `OPENAI_API_KEY`。
-- ✅ `PiTranslator`：通过 `pi --mode rpc` 启动本地 Pi RPC 子进程；禁用 tools/context/skills/prompt templates/extensions，并要求返回 JSON 字符串数组。
+- ✅ `PiTranslator`：通过 `pi --mode rpc` 启动本地 Pi RPC 子进程；禁用 tools/context/skills/prompt templates/extensions，并要求返回 JSON。
 
-翻译协议不变量：每个批次输入 N 条字幕文本，输出必须是同序、同长度的 JSON 字符串数组；`parse_translation_response()` 会校验 JSON 类型和长度。
+字幕翻译协议：按句意返回译文及其覆盖的最后一个源词位置；程序检查连续覆盖、强制停顿和声音标记边界，再写入独立的中文时间轴。标题仍使用同长度字符串数组。
 
 ### Web 工作台数据流
 
@@ -124,8 +125,8 @@ ProjectPage.jsx
 - ✅ `GET /api/export-jobs`：兼容性导出任务列表，仅返回正在排队或导出中的样式视频导出任务。
 - ✅ `GET /api/exports`：扫描 `exports/` 下的项目目录，返回标题、文件存在性和更新时间。
 - ✅ `DELETE /api/exports/{video_id}`：删除整个项目导出目录；若同项目存在活动后台任务则拒绝删除。
-- ✅ `GET /api/exports/{video_id}/subtitles`：返回原文/译文 cue 列表和视频 URL。
-- ✅ `POST /api/exports/{video_id}/subtitles`：按原始 cue 时间轴重写 `zh-CN.srt`；请求包含 `sources` 时也会重写 `original.srt`。
+- ✅ `GET /api/exports/{video_id}/subtitles`：返回原文和中文文本数组、引用对应数组位置的双语显示区间及视频 URL。
+- ✅ `POST /api/exports/{video_id}/subtitles`：分别按各自字幕轨的条目保存编辑，不把双语显示区间写成 SRT 条目。
 - ✅ `POST /api/exports/{video_id}/translation-jobs` / `GET /api/exports/{video_id}/translation-jobs/{id}`：为已有 `original.srt` 的项目后台生成缺失的 `zh-CN.srt`。
 - ✅ `GET/POST /api/exports/{video_id}/subtitle-style`：读取/保存 `subtitle-style.json`。
 - ✅ `POST /api/exports/{video_id}/styled-video`：写 `zh-CN.srt`、`subtitle-style.json`、`zh-CN.ass`，然后用 ffmpeg 输出烧录视频。
@@ -143,7 +144,7 @@ ProjectPage.jsx
 
 - ✅ `exports/` 是本地任务输出和 Web 工作台数据源，不是数据库；目录名等于视频 id。
 - ✅ Web 后端的 `safe_project_dir(video_id)` 禁止 `/` 和 `..`，并要求目录存在；所有项目 API 都通过它定位导出目录。
-- ✅ SRT 解析入口复用 `cli.py` 的 `parse_srt()`；Web 保存译文时沿用 `original.srt` 的 index 和 timing，只替换字幕文本。
+- ✅ SRT 解析入口复用 `cli.py` 的 `parse_srt()`；Web 保存和导出时保留各轨自己的 index 和 timing；双语预览与 ASS 共用按时间交集合成的显示区间。
 - ✅ Web 任务状态存在进程内 `jobs` 字典，重启服务会丢失正在运行/历史任务状态；已生成项目仍可从 `exports/` 扫描出来。
 - ✅ 前端开发代理在 `vite.config.js`：`/api` 和 `/exports` 指向 `http://127.0.0.1:22360`；Vite 构建输出到 `src/subtitlor9000/static`。
 - ✅ `up.conf` 同时启动 API 与前端 dev server：API 命令是 `uv run subtitlor web --no-open`，前端命令是 `npm run dev`。
