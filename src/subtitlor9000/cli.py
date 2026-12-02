@@ -7,6 +7,8 @@ import os
 import shutil
 import subprocess
 import sys
+import wave
+from array import array
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Literal
@@ -201,10 +203,15 @@ class Pipeline:
         write_json(out_dir / "metadata.json", info.__dict__)
         download_video_and_subtitles(self.url, out_dir, self.source_lang)
 
-        source_subtitle = find_downloaded_subtitle(out_dir)
+        source_subtitle = find_downloaded_subtitle(out_dir, self.source_lang)
         original_srt = out_dir / "original.srt"
         if source_subtitle is None:
-            transcribe_with_whisper(out_dir / "source.mp4", original_srt, out_dir / "audio.wav")
+            audio_path = out_dir / "audio.wav"
+            extract_audio(out_dir / "source.mp4", audio_path)
+            if self.source_lang.lower().split("-")[0] == "fr":
+                transcribe_french(audio_path, original_srt)
+            else:
+                transcribe_with_whisper(audio_path, original_srt)
         else:
             shutil.copyfile(source_subtitle, original_srt)
 
@@ -319,15 +326,19 @@ def yt_dlp_base_args(output_template: str) -> list[str]:
     return args
 
 
-def find_downloaded_subtitle(out_dir: Path) -> Path | None:
-    candidates = sorted(out_dir.glob("source*.srt"))
-    for path in candidates:
-        if path.name not in {"original.srt", "zh-CN.srt"}:
+def find_downloaded_subtitle(out_dir: Path, source_lang: str) -> Path | None:
+    language = source_lang.lower()
+    variants = []
+    for path in sorted(out_dir.glob("source.*.srt")):
+        tag = path.name[len("source."):-len(".srt")].lower()
+        if tag == language:
             return path
-    return None
+        if tag.startswith(language + "-"):
+            variants.append(path)
+    return variants[0] if variants else None
 
 
-def transcribe_with_whisper(video_path: Path, output_srt: Path, audio_path: Path) -> None:
+def extract_audio(video_path: Path, audio_path: Path) -> None:
     if not video_path.exists():
         raise PipelineError(f"Expected downloaded video not found: {video_path}")
 
@@ -350,6 +361,58 @@ def transcribe_with_whisper(video_path: Path, output_srt: Path, audio_path: Path
         show_progress=True,
     )
 
+
+
+def french_model_path() -> Path:
+    override = os.environ.get("SUBTITLOR_PARAKEET_MODEL")
+    if override:
+        path = Path(override).expanduser()
+        if path.is_file():
+            return path
+        raise PipelineError(f"SUBTITLOR_PARAKEET_MODEL file not found: {path}")
+
+    hf_home = Path(os.environ.get("HF_HOME", "~/.cache/huggingface")).expanduser()
+    hub = Path(os.environ.get("HF_HUB_CACHE", hf_home / "hub")).expanduser()
+    snapshots = hub / "models--handy-computer--parakeet-ultra-gguf" / "snapshots"
+    for path in sorted(snapshots.glob("*/parakeet-ultra-Q8_0.gguf"), reverse=True):
+        if path.is_file():
+            return path
+    raise PipelineError("Handy Parakeet Ultra Q8_0 not found; set SUBTITLOR_PARAKEET_MODEL to its local GGUF path.")
+
+
+def transcribe_french(audio_path: Path, output_srt: Path) -> None:
+    model_path = french_model_path()
+    try:
+        import transcribe_cpp
+    except (ImportError, OSError) as exc:
+        raise PipelineError("Missing French transcription runtime. Install with: uv sync --extra french --extra whisper") from exc
+
+    print("Transcribing audio with Parakeet Ultra (fr)...", file=sys.stderr)
+    try:
+        pcm = array("f")
+        with wave.open(str(audio_path), "rb") as audio:
+            while frames := audio.readframes(16000 * 30):
+                samples = array("h", frames)
+                if sys.byteorder != "little":
+                    samples.byteswap()
+                pcm.extend(sample / 32768.0 for sample in samples)
+        with transcribe_cpp.Model(str(model_path)) as model, model.session() as session:
+            result = session.run(pcm, timestamps="segment", language="fr")
+    except Exception as exc:
+        raise PipelineError(f"French transcription failed: {exc}") from exc
+
+    cues = []
+    for segment in result.segments:
+        text = segment.text.strip()
+        if text and segment.t1_ms > segment.t0_ms >= 0:
+            timing = f"{format_srt_time(segment.t0_ms / 1000)} --> {format_srt_time(segment.t1_ms / 1000)}"
+            cues.append(f"{len(cues) + 1}\n{timing}\n{text}\n")
+    if not cues:
+        raise PipelineError("Parakeet Ultra returned no timed French subtitles.")
+    output_srt.write_text("\n".join(cues), encoding="utf-8")
+
+
+def transcribe_with_whisper(audio_path: Path, output_srt: Path) -> None:
     try:
         from faster_whisper import WhisperModel
     except ImportError as exc:

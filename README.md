@@ -20,7 +20,7 @@ exports/<video-id>/
 Flow:
 
 1. Download video and available subtitles with `yt-dlp`.
-2. If no subtitle is available, transcribe audio with `faster-whisper`.
+2. If no matching subtitle is available, transcribe French audio with the local Handy Parakeet Ultra model, or other languages with `faster-whisper`.
 3. Translate subtitle cues into Simplified Chinese.
 4. Write a local upload draft.
 
@@ -50,6 +50,14 @@ If you want Whisper transcription fallback for videos without downloadable subti
 uv sync --extra whisper
 source .venv/bin/activate
 ```
+
+For French YouTube videos, select **Français (fr)** in the workbench or pass `--source-lang fr`. Install the French runtime alongside the existing Whisper fallback:
+
+```bash
+uv sync --extra french --extra whisper
+```
+
+French subtitles are downloaded first. Only when they are unavailable does the pipeline look for Handy's `parakeet-ultra-Q8_0.gguf` in the local Hugging Face cache. If it is stored elsewhere, set `SUBTITLOR_PARAKEET_MODEL` to the GGUF file path. No model weights are downloaded by this fallback. Chinese translation and bilingual burn-in via the workbench's **导出视频** action are unchanged.
 
 Configure your default translator once. To use your local Pi agent login/model setup:
 

@@ -1387,6 +1387,9 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+french = [
+    { name = "transcribe-cpp" },
+]
 whisper = [
     { name = "faster-whisper" },
     { name = "socksio" },
@@ -1399,10 +1402,11 @@ requires-dist = [
     { name = "google-genai", specifier = ">=1.0.0" },
     { name = "openai", specifier = ">=1.59.0" },
     { name = "socksio", marker = "extra == 'whisper'", specifier = ">=1.0.0" },
+    { name = "transcribe-cpp", marker = "extra == 'french'", specifier = "==0.5.2" },
     { name = "uvicorn", specifier = ">=0.35.0" },
     { name = "yt-dlp", specifier = ">=2025.1.15" },
 ]
-provides-extras = ["whisper"]
+provides-extras = ["french", "whisper"]
 
 [[package]]
 name = "sympy"
@@ -1462,6 +1466,31 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/ae/5f/57ff8b434839e70dab45601284ea413e947a63799891b7553e5960a793a8/tqdm-4.68.4.tar.gz", hash = "sha256:19829c9673638f2a0b8617da4cdcb927e831cd88bcfcb6e78d42a4d1af131520", size = 792418, upload-time = "2026-07-07T09:58:18.369Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/22/2a/5e5e750890ada51017d18d0d4c30da696e5b5bd3180947729927628fc3cb/tqdm-4.68.4-py3-none-any.whl", hash = "sha256:5168118b2368f48c561afda8020fd79195b1bdb0bdf8086b88442c267a315dc2", size = 676612, upload-time = "2026-07-07T09:58:16.256Z" },
+]
+
+[[package]]
+name = "transcribe-cpp"
+version = "0.5.2"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "transcribe-cpp-native" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/7d/c4/50b6dd8c33b6393d6bfd891c012922a7195e040a38b4dcc8206b801140d0/transcribe_cpp-0.5.2.tar.gz", hash = "sha256:ed439cff51670c0eeb49e92635c994b01d6da625debbb388c3a33ed1b1eff041", size = 125942, upload-time = "2026-11-29T10:03:26.565Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/ac/09/9b0707b0a33cf0c73859f9169e3c75c859ae38890e9a454f10d478e4a3c5/transcribe_cpp-0.5.2-py3-none-any.whl", hash = "sha256:d3402e52b15f21df19434b2114a3b7453371c88c00b7ae758da6a4574c58f9b0", size = 50752, upload-time = "2026-11-29T10:03:12.623Z" },
+]
+
+[[package]]
+name = "transcribe-cpp-native"
+version = "0.5.2"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/7d/84/ccb67d3f4dded4724796d625cde786d033df6f3ae258003cb20c0c5782be/transcribe_cpp_native-0.5.2.tar.gz", hash = "sha256:885bec36b9914922a177ade8ceaf52c450882f2a510ba12f9df63c9cd606034a", size = 4858456, upload-time = "2026-11-29T10:03:27.889Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/fa/49/59b02bf52c021c37913b535ec9bc98f42b564f5e6c4dbca748d9359b163e/transcribe_cpp_native-0.5.2-py3-none-macosx_11_0_arm64.whl", hash = "sha256:f0e9136ef6cf5088ffa322aefbead52411aa8f49f4dad6fa8ef6fa0f08783cea", size = 2635336, upload-time = "2026-11-29T10:03:14.308Z" },
+    { url = "https://files.pythonhosted.org/packages/a3/c2/4c0f983a15c02f4fe63db1dc4d9e10041898903c5b1cae88e5dee1ae18f1/transcribe_cpp_native-0.5.2-py3-none-macosx_11_0_x86_64.whl", hash = "sha256:d34c954920a0bff66679afb798d73f8d6d334014402be45347dc7daa1425f8e5", size = 1701015, upload-time = "2026-11-29T10:03:16.004Z" },
+    { url = "https://files.pythonhosted.org/packages/ce/b1/0550f3e1e24e182e43e66e4fdcff3c968e4ffc6bad0ab1d82c9e6dfa2dd2/transcribe_cpp_native-0.5.2-py3-none-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:eaab011a438ed3b25e4986ee17a95f2128997c6f38d56cf1a146494ec80f4382", size = 18270392, upload-time = "2026-11-29T10:03:18.116Z" },
+    { url = "https://files.pythonhosted.org/packages/3a/05/92dc97bdb90e53bbd6c9fca180e75039190a159e0ad2b3224e86339d9cc6/transcribe_cpp_native-0.5.2-py3-none-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:fbbf5c914ab5ac064ea0c2b2ea68b237b6631720e33b0ee8a864f01c93096c21", size = 22622079, upload-time = "2026-11-29T10:03:21.242Z" },
+    { url = "https://files.pythonhosted.org/packages/d3/3d/f4f1fd7c0d4bcc615292a69c59e4a7efa68439bb49888769ba53537344b1/transcribe_cpp_native-0.5.2-py3-none-win_amd64.whl", hash = "sha256:4dcf7bed949f924aab98b33746bd13f21ba9fd0302c442bf691844c5747fa00c", size = 18064583, upload-time = "2026-11-29T10:03:24.467Z" },
 ]
 
 [[package]]
