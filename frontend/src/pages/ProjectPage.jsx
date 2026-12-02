@@ -5,6 +5,8 @@ import { AppHeader } from '../components/AppHeader.jsx';
 const DEFAULT_SUBTITLE_STYLE = {
   version: 2,
   fontSize: 42,
+  translationScale: 1,
+  bold: true,
   textColor: '#FFFFFF',
   outline: 8,
   shadow: 0,
@@ -24,7 +26,7 @@ export function ProjectPage({ videoId }) {
   const [styleDirty, setStyleDirty] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [exportJobId, setExportJobId] = useState(null);
-  const [exportProgress, setExportProgress] = useState(null);
+  const [, setExportProgress] = useState(null);
   const [exportResult, setExportResult] = useState(null);
   const [videoScale, setVideoScale] = useState(1);
   const [isStylePopoverOpen, setIsStylePopoverOpen] = useState(false);
@@ -202,9 +204,10 @@ export function ProjectPage({ videoId }) {
   function updateVideoScale() {
     const video = videoRef.current;
     if (!video) return;
-    const naturalHeight = video.videoHeight || 1080;
-    const displayedHeight = video.getBoundingClientRect().height || naturalHeight;
-    setVideoScale(displayedHeight / naturalHeight);
+    const box = video.getBoundingClientRect();
+    if (!video.videoHeight || !video.videoWidth || !box.height) return;
+    const pictureHeight = Math.min(box.height, box.width * video.videoHeight / video.videoWidth);
+    setVideoScale(pictureHeight / 1080);
   }
 
   async function exportStyledVideo() {
@@ -258,8 +261,7 @@ export function ProjectPage({ videoId }) {
   const activeCue = activeIndex === null ? null : cues[activeIndex];
   const activeSourceSubtitle = activeCue?.source || '';
   const activeTranslatedSubtitle = activeCue?.translation || '';
-  const activeVideoSubtitle = [activeSourceSubtitle, activeTranslatedSubtitle].filter(Boolean).join('\n');
-  const hasVideoSubtitle = Boolean(activeVideoSubtitle);
+  const hasVideoSubtitle = Boolean(activeSourceSubtitle || activeTranslatedSubtitle);
 
   return (
     <div className="min-h-screen bg-workbench-bg text-workbench-text lg:flex lg:h-screen lg:flex-col lg:overflow-hidden">
@@ -271,8 +273,15 @@ export function ProjectPage({ videoId }) {
             <video className="block max-h-[78vh] w-full" ref={videoRef} controls src={data?.videoUrl || ''} onLoadedMetadata={updateVideoScale} onTimeUpdate={syncActiveCue} />
             {hasVideoSubtitle && (
               <div className="pointer-events-none absolute inset-0 z-10 flex items-end justify-center px-4" style={{ paddingBottom: `${scaledStyleValue(subtitleStyle.bottomMargin, videoScale)}px` }}>
-                <div className="max-w-[92%] whitespace-pre-wrap text-center font-bold" style={videoSubtitleStyle(subtitleStyle, videoScale)}>
-                  {activeVideoSubtitle}
+                <div className="max-w-[92%] whitespace-pre-wrap text-center" style={videoSubtitleStyle(subtitleStyle, videoScale)}>
+                  {activeSourceSubtitle && <div>{activeSourceSubtitle}</div>}
+                  {activeTranslatedSubtitle && (
+                    <div style={{
+                      ...videoSubtitleStyle(subtitleStyle, videoScale * subtitleStyle.translationScale),
+                      marginTop: activeSourceSubtitle && subtitleStyle.translationScale !== 1
+                        ? scaledStyleValue(subtitleStyle.fontSize * 0.16, videoScale) : 0,
+                    }}>{activeTranslatedSubtitle}</div>
+                  )}
                 </div>
               </div>
             )}
@@ -475,6 +484,7 @@ function subtitlePreviewStyle(style) {
 function videoSubtitleStyle(style, scale = 1) {
   return {
     ...subtitleTextStyle(style, scale),
+    fontWeight: style.bold ? 700 : 400,
     fontSize: `${scaledStyleValue(style.fontSize, scale)}px`,
   };
 }
@@ -485,7 +495,7 @@ function subtitleTextStyle(style, scale = 1) {
   const dropShadow = shadow > 0 ? `${shadow}px ${shadow}px ${shadow + 1}px rgba(0,0,0,.5)` : '';
   return {
     color: style.textColor || '#FFFFFF',
-    fontFamily: '"PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", sans-serif',
+    fontFamily: '"Hiragino Sans GB", "Noto Sans CJK SC", "PingFang SC", sans-serif',
     lineHeight: 1.2,
     paintOrder: 'stroke fill',
     textShadow: dropShadow,

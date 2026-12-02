@@ -12,6 +12,7 @@ import uuid
 import webbrowser
 from dataclasses import dataclass, field
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException
@@ -93,6 +94,8 @@ class SubtitleSave(BaseModel):
 class SubtitleStyle(BaseModel):
     version: int = 2
     fontSize: int = 42
+    translationScale: float = Field(default=1.0, ge=0.5, le=1.0)
+    bold: bool = True
     textColor: str = "#FFFFFF"
     outline: int = 8
     shadow: int = 0
@@ -104,7 +107,8 @@ class StyledVideoRequest(SubtitleSave):
 
 
 DEFAULT_SUBTITLE_STYLE = SubtitleStyle()
-SUBTITLE_FONT = "PingFang SC"
+SUBTITLE_FONT = "Hiragino Sans GB" if sys.platform == "darwin" else "Noto Sans CJK SC"
+SUBTITLE_DESIGN_HEIGHT = 1080
 STYLE_FILENAME = "subtitle-style.json"
 ASS_FILENAME = "zh-CN.ass"
 STYLED_VIDEO_FILENAME = "zh-CN-styled.mp4"
@@ -360,7 +364,10 @@ def create_styled_video_artifacts(
     if progress_callback:
         progress_callback(0.1, "导出视频")
     output_path = project_dir / STYLED_VIDEO_FILENAME
-    run_ffmpeg_burn_in(project_dir, source_video.name, ass_path.name, output_path.name, progress_callback)
+    with TemporaryDirectory(dir=project_dir) as temp:
+        rendered = Path(temp).resolve() / output_path.name
+        run_ffmpeg_burn_in(project_dir, source_video.name, ass_path.name, str(rendered), progress_callback)
+        rendered.replace(output_path)
     if progress_callback:
         progress_callback(1.0, "导出完成")
     return {
@@ -831,6 +838,8 @@ def normalize_subtitle_style(style: SubtitleStyle) -> SubtitleStyle:
     return SubtitleStyle(
         version=2,
         fontSize=max(8, min(96, int(style.fontSize))),
+        translationScale=style.translationScale,
+        bold=style.bold,
         textColor=color.upper(),
         outline=max(0, min(24, int(style.outline))),
         shadow=max(0, min(24, int(style.shadow))),
@@ -856,15 +865,15 @@ def write_ass_subtitles(
     lines = [
         "[Script Info]",
         "ScriptType: v4.00+",
-        "WrapStyle: 2",
+        "WrapStyle: 0",
         "ScaledBorderAndShadow: yes",
         "YCbCr Matrix: TV.709",
-        f"PlayResX: {video_width}",
-        f"PlayResY: {video_height}",
+        f"PlayResX: {max(1, round(video_width * SUBTITLE_DESIGN_HEIGHT / video_height))}",
+        f"PlayResY: {SUBTITLE_DESIGN_HEIGHT}",
         "",
         "[V4+ Styles]",
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-        f"Style: Default,{SUBTITLE_FONT},{style.fontSize},{ass_color(style.textColor)},{ass_color(style.textColor)},&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,{style.outline},{style.shadow},2,40,40,{style.bottomMargin},1",
+        f"Style: Default,{SUBTITLE_FONT},{style.fontSize},{ass_color(style.textColor)},{ass_color(style.textColor)},&H00000000,&H80000000,{-1 if style.bold else 0},0,0,0,100,100,0,0,1,{style.outline},{style.shadow},2,40,40,{style.bottomMargin},1",
         "",
         "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
@@ -873,16 +882,22 @@ def write_ass_subtitles(
         start, end = row['timing'].split('-->')
         source = '\n'.join(original[i]['text'] for i in row['sourceIndices'])
         translation = '\n'.join(translated[i]['text'] for i in row['translationIndices'])
-        subtitle_text = bilingual_subtitle_text(source, translation)
+        subtitle_text = bilingual_ass_text(source, translation, style)
         lines.append(
-            f"Dialogue: 0,{ass_timestamp(start.strip())},{ass_timestamp(end.strip())},Default,,0,0,0,,{ass_escape(subtitle_text)}"
+            f"Dialogue: 0,{ass_timestamp(start.strip())},{ass_timestamp(end.strip())},Default,,0,0,0,,{subtitle_text}"
         )
     output_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return output_path
 
 
-def bilingual_subtitle_text(source: str, translation: str) -> str:
-    return "\n".join(part.strip() for part in (source, translation) if part.strip())
+def bilingual_ass_text(source: str, translation: str, style: SubtitleStyle) -> str:
+    upper, lower = (ass_escape(part.strip()) for part in (source, translation))
+    separator = r'\N'
+    if lower and style.translationScale != 1:
+        scale = style.translationScale
+        lower = rf'{{\fs{style.fontSize * scale:.2f}\bord{style.outline * scale:.2f}}}' + lower
+        separator = rf'\N{{\fs{style.fontSize * .16:.2f}}}\h\N'
+    return separator.join(part for part in (upper, lower) if part)
 
 
 def ass_color(hex_color: str) -> str:
@@ -905,7 +920,7 @@ def ass_escape(value: str) -> str:
 
 
 def ffmpeg_supports_subtitle_filter() -> bool:
-    process = subprocess.run(["ffmpeg", "-hide_banner", "-filters"], text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    process = subprocess.run(["ffmpeg", "-hide_banner", "-filters"], text=True, capture_output=True)
     output = process.stdout + process.stderr
     return " subtitles " in output or " ass " in output
 
@@ -936,13 +951,16 @@ def run_ffmpeg_burn_in(
 
 
 def ffmpeg_burn_in_commands(input_name: str, ass_name: str, output_name: str) -> list[tuple[list[str], str]]:
+    # Rasterize glyphs on the delivery canvas, never on a tiny source before scaling.
+    # Fit low-resolution footage inside 1920x1080; do not downscale larger originals.
+    height = f"max(ih,min({SUBTITLE_DESIGN_HEIGHT},2*trunc(1920*ih/iw/2)))"
     common = [
         "ffmpeg",
         "-y",
         "-i",
         input_name,
         "-vf",
-        f"subtitles=filename='{ass_name}'",
+        f"scale=-2:'{height}':flags=lanczos,subtitles=filename='{ass_name}'",
         "-pix_fmt",
         "yuv420p",
     ]
@@ -980,7 +998,7 @@ def ffmpeg_burn_in_commands(input_name: str, ass_name: str, output_name: str) ->
 
 
 def ffmpeg_encoder_available(encoder_name: str) -> bool:
-    process = subprocess.run(["ffmpeg", "-hide_banner", "-encoders"], text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    process = subprocess.run(["ffmpeg", "-hide_banner", "-encoders"], text=True, capture_output=True)
     return encoder_name in (process.stdout + process.stderr)
 
 
@@ -1001,8 +1019,11 @@ def run_ffmpeg_command(
     )
     assert process.stdout is not None
     output_tail: list[str] = []
+    missing_glyph = False
     for raw_line in process.stdout:
         line = raw_line.strip()
+        if 'failed to find any fallback with glyph' in line:
+            missing_glyph = True
         if line:
             output_tail.append(line)
             output_tail = output_tail[-80:]
@@ -1011,10 +1032,10 @@ def run_ffmpeg_command(
         seconds = ffmpeg_progress_seconds(line)
         if seconds is not None:
             progress_callback(min(0.99, 0.1 + (seconds / duration * 0.89)), stage)
-        elif line == "progress=end":
-            progress_callback(1.0, "导出完成")
 
     return_code = process.wait()
+    if missing_glyph:
+        raise HTTPException(status_code=400, detail="字幕烧录缺少可用字形；请安装支持字幕文字的字体后重新导出。")
     if return_code == 0:
         return None
     return "\n".join(output_tail).strip() or "ffmpeg failed"
@@ -1038,8 +1059,7 @@ def probe_video_dimensions(project_dir: Path, input_name: str) -> tuple[int, int
         ],
         cwd=project_dir,
         text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        capture_output=True,
     )
     if process.returncode != 0:
         return None
