@@ -12,12 +12,12 @@ import uuid
 import webbrowser
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from subtitlor9000.cli import (
     PipelineError,
@@ -42,6 +42,8 @@ class Job:
     id: str
     url: str
     source_lang: str
+    kind: str = "youtube"
+    languages: list[str] = field(default_factory=lambda: ["fr", "en"])
     status: str = "queued"
     stage: str = "Queued"
     logs: list[str] = field(default_factory=list)
@@ -79,6 +81,8 @@ class TranslationJob:
 class JobCreate(BaseModel):
     url: str
     sourceLang: str = "en"
+    kind: Literal["youtube", "tv5"] = "youtube"
+    languages: list[str] = Field(default_factory=lambda: ["fr", "en"])
 
 
 class SubtitleSave(BaseModel):
@@ -136,7 +140,21 @@ def create_job(request: JobCreate) -> dict[str, str]:
     url = request.url.strip()
     if not url:
         raise HTTPException(status_code=400, detail="URL is required")
-    job = Job(id=uuid.uuid4().hex[:12], url=url, source_lang=request.sourceLang.strip() or "en")
+    if request.kind == "tv5":
+        from .tv5 import LANGUAGES, TV5Error, validate_url
+
+        try:
+            validate_url(url)
+        except TV5Error as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not url.endswith(".mpd"):
+            raise HTTPException(status_code=400, detail="请提供 TV5MONDE+ .mpd 播放清单链接")
+        if len(request.languages) != 2 or len(set(request.languages)) != 2 or any(language not in LANGUAGES for language in request.languages):
+            raise HTTPException(status_code=400, detail="请选择两种不同且受支持的字幕语言")
+    job = Job(
+        id=uuid.uuid4().hex[:12], url=url, source_lang=request.sourceLang.strip() or "en",
+        kind=request.kind, languages=request.languages,
+    )
     with jobs_lock:
         jobs[job.id] = job
     thread = threading.Thread(target=run_job, args=(job.id,), daemon=True)
@@ -180,6 +198,13 @@ def list_exports() -> dict[str, Any]:
                     "hasVideo": (path / "source.mp4").exists(),
                     "hasOriginal": (path / "original.srt").exists(),
                     "hasTranslation": (path / "zh-CN.srt").exists(),
+                    "kind": metadata.get("kind", "youtube"),
+                    "subtitleFiles": [
+                        {"name": subtitle.name, "url": f"/exports/{video_id}/{subtitle.name}"}
+                        for subtitle in sorted(path.glob("subtitles.*"))
+                        if subtitle.is_file() and subtitle.suffix in {".vtt", ".srt"}
+                        and all(char.isalnum() or char in ".-" for char in subtitle.name)
+                    ] if metadata.get("kind") == "tv5" else [],
                     "updatedAt": path.stat().st_mtime,
                 }
             )
@@ -432,14 +457,11 @@ def run_translation_job(translation_job_id: str, video_id: str) -> None:
 def run_job(job_id: str) -> None:
     job = get_job_or_404(job_id)
     update_job(job_id, status="running", stage="Starting")
-    command = [
-        sys.executable,
-        "-m",
-        "subtitlor9000.cli",
-        "--source-lang",
-        job.source_lang,
-        job.url,
-    ]
+    command = [sys.executable, "-m", "subtitlor9000.cli"]
+    if job.kind == "tv5":
+        command.extend(["tv5", "--languages", ",".join(job.languages), job.url])
+    else:
+        command.extend(["--source-lang", job.source_lang, job.url])
     env = os.environ.copy()
     src_path = str(Path(__file__).resolve().parents[1])
     env["PYTHONPATH"] = src_path + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
@@ -484,6 +506,8 @@ def run_job(job_id: str) -> None:
 
 
 def infer_stage(line: str) -> str | None:
+    if line.startswith("TV5: "):
+        return line.removeprefix("TV5: ")
     if "Downloading video" in line or "[download]" in line:
         return "Downloading video"
     if "Downloading subtitles" in line or "Writing video subtitles" in line:
@@ -538,13 +562,13 @@ def active_pipeline_tasks() -> list[dict[str, Any]]:
             {
                 "id": job.id,
                 "type": "pipeline",
-                "typeLabel": "新建项目",
+                "typeLabel": "提取 TV5 字幕" if job.kind == "tv5" else "新建项目",
                 "title": title,
                 "status": job.status,
                 "stage": job.stage,
                 "progress": None,
                 "videoId": job.video_id,
-                "href": f"/projects/{job.video_id}" if job.video_id else None,
+                "href": "/" if job.kind == "tv5" else (f"/projects/{job.video_id}" if job.video_id else None),
                 "startedAt": job.started_at,
             }
         )
@@ -601,6 +625,7 @@ def job_to_dict(job: Job) -> dict[str, Any]:
             "id": job.id,
             "url": job.url,
             "sourceLang": job.source_lang,
+            "kind": job.kind,
             "status": job.status,
             "stage": job.stage,
             "logs": list(job.logs),

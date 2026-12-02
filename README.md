@@ -1,6 +1,6 @@
 # Subtitlor-9000
 
-A local MVP pipeline for exporting an authorized YouTube video with Chinese subtitles.
+A local MVP pipeline for exporting an authorized YouTube video with Chinese subtitles, plus a subtitle-only extractor for TV5MONDE+.
 
 > Use this only for videos you own, are authorized to reuse, or that have compatible licenses.
 
@@ -97,6 +97,45 @@ For development, start the FastAPI backend and Vite frontend together with `up`:
 ```bash
 up
 ```
+
+## TV5MONDE+ 双语字幕提取
+
+只提取网站已有的两条未加密字幕，不下载电影音视频、不调用翻译服务，也不解密 DRM。默认语言是法语和英语；还可选择影片提供的德语、西班牙语、阿拉伯语或罗马尼亚语。
+
+### 工作台
+
+1. 点击“新建项目”，选择“TV5MONDE+ 双语字幕提取”。
+2. 首次使用时，把表单里的“提取 TV5 字幕”链接拖到浏览器书签栏。
+3. 在同一个浏览器中打开 TV5MONDE+ 影片的实际播放页，播放几秒，然后点击该书签。
+4. 书签会在新标签页打开本地工作台并填入播放清单。选择两种语言，点击“开始”。保持本地工作台服务运行，并在用于创建书签的同一地址/端口访问它。
+5. 完成后，首页项目卡片提供单语和合并双语的 `.vtt` / `.srt` 下载。把 `subtitles.fr-en.vtt` 手动加载到 asbplayer，并关闭 TV5 原生字幕即可。
+
+书签仅查看已加载的公开媒体资源地址，不读取 Cookie、登录凭据或音视频内容；链接中的查询参数不会传回工作台。某些网站 CSP 或浏览器设置可能阻止书签脚本，此时可手动粘贴 `https://vod.tv5mondeplus.com/.../.mpd` 播放清单链接。普通影片页面 URL 暂不支持自动解析，`sprites/sprite.vtt` 也不是对白字幕。
+
+### CLI
+
+```bash
+subtitlor tv5 'https://vod.tv5mondeplus.com/.../.mpd'
+# 指定两种不同的字幕语言和输出根目录
+subtitlor tv5 'https://vod.tv5mondeplus.com/.../.mpd' --languages fr,en --out-dir exports
+```
+
+每次提取创建独立目录，避免覆盖以前的文件：
+
+```text
+exports/tv5-<asset-id>-fr-en-<unique-id>/
+  subtitles.fr.vtt
+  subtitles.fr.srt
+  subtitles.en.vtt
+  subtitles.en.srt
+  subtitles.fr-en.vtt
+  subtitles.fr-en.srt
+  metadata.json
+```
+
+两条字幕按各自的时间轴合并，而不是按行号强行配对。仅支持 TV5 媒体域名上的无授权参数、单 Period 点播 DASH `wvtt` 分段；语言缺失、字幕加密、清单失效或不支持的封装会报错，不会回退到下载视频或语音识别。音视频可以有 DRM，但字幕轨道本身必须未加密。
+
+从源码更新后，先运行 `uv sync --extra whisper`（保留原有转录能力）；开发模式使用 `up`。通过 `subtitlor web` 使用静态工作台时，需先运行 `npm run build`，并重启后端以加载新接口。
 
 ## Pi translation
 

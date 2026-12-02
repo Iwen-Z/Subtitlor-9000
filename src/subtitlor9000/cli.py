@@ -43,6 +43,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if argv and argv[0] == "config":
             return configure_command(argv[1:])
+        if argv and argv[0] == "tv5":
+            from .tv5 import tv5_command
+
+            return tv5_command(argv[1:])
         if argv and argv[0] == "web":
             from subtitlor9000.web import web_command
 
@@ -51,7 +55,7 @@ def main(argv: list[str] | None = None) -> int:
         config = load_config()
         parser = argparse.ArgumentParser(
             prog="subtitlor",
-            description="Export an authorized YouTube video with Chinese subtitles. Run `subtitlor config` to set local defaults.",
+            description="Export an authorized YouTube video with Chinese subtitles. Use `subtitlor tv5 --help` for TV5MONDE+ subtitle extraction; `subtitlor config` for local defaults.",
         )
         parser.add_argument("url", help="YouTube video URL that you have rights to process")
         parser.add_argument("--out-dir", default="exports", help="Export root directory")

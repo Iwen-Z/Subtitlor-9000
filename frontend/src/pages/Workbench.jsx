@@ -20,9 +20,35 @@ const sourceLanguageOptions = [
   { value: 'de', label: 'Deutsch (de)' },
 ];
 
+const tv5LanguageOptions = sourceLanguageOptions.filter((option) => ['fr', 'en', 'de', 'es'].includes(option.value)).concat([
+  { value: 'ar', label: 'العربية (ar)' },
+  { value: 'ro', label: 'Română (ro)' },
+]);
+
+// This bookmark only reads media resource URLs; it never reads cookies or calls TV5 APIs.
+function tv5Bookmarklet() {
+  const destination = JSON.stringify(`${window.location.origin}/`);
+  const script = `(() => {
+    if (!['www.tv5mondeplus.com', 'tv5mondeplus.com'].includes(location.hostname)) {
+      alert('请在 TV5MONDE+ 影片播放页使用此书签。'); return;
+    }
+    const manifest = performance.getEntriesByType('resource').map(r => new URL(r.name)).reverse()
+      .find(u => u.protocol === 'https:' && u.hostname === 'vod.tv5mondeplus.com' && u.pathname.endsWith('.mpd'));
+    if (!manifest) { alert('尚未找到播放清单，请先播放影片几秒后重试。'); return; }
+    manifest.search = ''; manifest.hash = '';
+    const target = new URL(${destination});
+    target.searchParams.set('new', '1'); target.searchParams.set('tv5', manifest.href);
+    window.open(target.href, '_blank', 'noopener,noreferrer');
+  })();`;
+  return `javascript:${encodeURIComponent(script)}`;
+}
+
 export function Workbench() {
+  const incomingManifest = new URLSearchParams(window.location.search).get('tv5') || '';
   const [isCreating, setIsCreating] = useState(() => isCreateDialogUrlOpen());
-  const [url, setUrl] = useState('');
+  const [url, setUrl] = useState(incomingManifest);
+  const [kind, setKind] = useState(incomingManifest ? 'tv5' : 'youtube');
+  const [tv5Languages, setTv5Languages] = useState(['fr', 'en']);
   const [sourceLang, setSourceLang] = useState('en');
   const [jobId, setJobId] = useState(null);
   const [job, setJob] = useState(emptyJob);
@@ -59,8 +85,8 @@ export function Workbench() {
       if (nextJob.status === 'done' || nextJob.status === 'error') {
         setIsStarting(false);
         await loadProjects();
-        if (nextJob.videoId) {
-          window.location.href = `/projects/${encodeURIComponent(nextJob.videoId)}`;
+        if (nextJob.videoId && nextJob.kind !== 'tv5') {
+          window.location.pathname = `/projects/${encodeURIComponent(nextJob.videoId)}`;
           return;
         }
       } else {
@@ -144,7 +170,7 @@ export function Workbench() {
     const response = await fetch('/api/jobs', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url: trimmedUrl, sourceLang: sourceLang.trim() || 'en' }),
+      body: JSON.stringify({ url: trimmedUrl, sourceLang: sourceLang.trim() || 'en', kind, languages: tv5Languages }),
     });
     if (!response.ok) {
       const message = await responseMessage(response);
@@ -203,14 +229,21 @@ export function Workbench() {
                   return (
                     <article className="grid gap-2 rounded-2xl border border-black/[.07] bg-workbench-bg p-3 text-workbench-text transition hover:bg-white" key={project.videoId}>
                       <div className="flex items-start justify-between gap-3">
-                        <button
-                          className="min-w-0 appearance-none border-0 bg-transparent p-0 text-left text-workbench-text"
-                          type="button"
-                          onClick={() => { window.location.href = `/projects/${encodeURIComponent(project.videoId)}`; }}
-                        >
-                          <strong className="block font-bold">{project.title}</strong>
-                          <span className="text-sm text-workbench-muted">{project.videoId} · {project.hasTranslation ? '有中文字幕' : '未生成中文字幕'}</span>
-                        </button>
+                        {project.kind === 'tv5' ? (
+                          <div className="min-w-0">
+                            <strong className="block font-bold">{project.title}</strong>
+                            <span className="text-sm text-workbench-muted">仅字幕 · 不含视频</span>
+                          </div>
+                        ) : (
+                          <button
+                            className="min-w-0 appearance-none border-0 bg-transparent p-0 text-left text-workbench-text"
+                            type="button"
+                            onClick={() => { window.location.pathname = `/projects/${encodeURIComponent(project.videoId)}`; }}
+                          >
+                            <strong className="block font-bold">{project.title}</strong>
+                            <span className="text-sm text-workbench-muted">{project.videoId} · {project.hasTranslation ? '有中文字幕' : '未生成中文字幕'}</span>
+                          </button>
+                        )}
                         <button
                           className="shrink-0 appearance-none border-0 bg-transparent p-0 text-xs font-bold text-workbench-muted transition hover:text-workbench-red"
                           type="button"
@@ -219,6 +252,13 @@ export function Workbench() {
                           删除
                         </button>
                       </div>
+                      {project.kind === 'tv5' && (
+                        <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs">
+                          {(project.subtitleFiles || []).map((file) => (
+                            <a className="text-workbench-text underline underline-offset-2" key={file.name} href={file.url} download>{file.name}</a>
+                          ))}
+                        </div>
+                      )}
                       {project.hasOriginal && !project.hasTranslation && (
                         <div className="flex items-center justify-between gap-2">
                           <span className="min-w-0 text-xs text-workbench-muted">{translationJob?.stage || '可从原文字幕生成'}</span>
@@ -270,21 +310,46 @@ export function Workbench() {
             <div className="mb-4 flex items-start justify-between gap-4">
               <div>
                 <h2 className="text-xl font-bold tracking-[-.015em]" id="new-project-title">新建项目</h2>
-                <p className="mt-1 text-sm text-workbench-muted">输入授权处理的 YouTube 视频地址。</p>
+                <p className="mt-1 text-sm text-workbench-muted">{kind === 'tv5' ? '仅提取网站原有字幕，不下载音视频、不调用翻译。' : '输入授权处理的 YouTube 视频地址。'}</p>
               </div>
               <button className="appearance-none border-0 bg-transparent p-0 text-sm font-bold text-workbench-muted transition hover:text-workbench-text" type="button" onClick={closeCreateDialog}>关闭</button>
             </div>
             <form className="grid gap-3" onSubmit={startJob}>
-              <Field label="YouTube URL">
-                <input className="input" autoFocus value={url} onChange={(event) => setUrl(event.target.value)} placeholder="https://www.youtube.com/watch?v=..." />
-              </Field>
-              <Field label="源语言">
-                <select className="input" value={sourceLang} onChange={(event) => setSourceLang(event.target.value)}>
-                  {sourceLanguageOptions.map((option) => (
-                    <option key={option.value} value={option.value}>{option.label}</option>
-                  ))}
+              <Field label="任务类型">
+                <select className="input" value={kind} onChange={(event) => { setKind(event.target.value); setUrl(''); setCreateError(null); }}>
+                  <option value="youtube">YouTube 视频与中文字幕</option>
+                  <option value="tv5">TV5MONDE+ 双语字幕提取</option>
                 </select>
               </Field>
+              {kind === 'tv5' && (
+                <div className="rounded-xl border border-black/[.07] bg-workbench-bg p-3 text-sm leading-relaxed text-workbench-muted">
+                  把「<a ref={(node) => { if (node) node.setAttribute('href', tv5Bookmarklet()); }} onClick={(event) => event.preventDefault()} className="font-semibold text-workbench-text underline underline-offset-2" title="拖到书签栏，在 TV5MONDE+ 播放页点击" draggable>提取 TV5 字幕</a>」拖到浏览器书签栏。在 TV5 播放影片后点击该书签，即可带回清单链接。若书签被网站阻止，也可手动粘贴 .mpd 链接；普通影片页链接暂不支持。
+                </div>
+              )}
+              <Field label={kind === 'tv5' ? 'TV5 播放清单 URL（.mpd）' : 'YouTube URL'}>
+                <input className="input" autoFocus required value={url} onChange={(event) => setUrl(event.target.value)} placeholder={kind === 'tv5' ? 'https://vod.tv5mondeplus.com/…/.mpd' : 'https://www.youtube.com/watch?v=…'} />
+              </Field>
+              {kind === 'tv5' ? (
+                <div className="grid grid-cols-2 gap-3">
+                  {['第一字幕（上方）', '第二字幕（下方）'].map((label, index) => (
+                    <Field label={label} key={label}>
+                      <select className="input" value={tv5Languages[index]} onChange={(event) => setTv5Languages((previous) => previous.map((language, i) => i === index ? event.target.value : language))}>
+                        {tv5LanguageOptions.map((option) => (
+                          <option key={option.value} value={option.value} disabled={option.value === tv5Languages[1 - index]}>{option.label}</option>
+                        ))}
+                      </select>
+                    </Field>
+                  ))}
+                </div>
+              ) : (
+                <Field label="源语言">
+                  <select className="input" value={sourceLang} onChange={(event) => setSourceLang(event.target.value)}>
+                    {sourceLanguageOptions.map((option) => (
+                      <option key={option.value} value={option.value}>{option.label}</option>
+                    ))}
+                  </select>
+                </Field>
+              )}
               {createError && <div className="rounded-[14px] border border-workbench-red/20 bg-workbench-red/10 p-3 font-bold text-workbench-red">{createError}</div>}
               <div className="flex justify-end gap-2">
                 <button className="btn-secondary" disabled={isStarting} type="button" onClick={closeCreateDialog}>取消</button>
@@ -303,13 +368,15 @@ function isCreateDialogUrlOpen() {
 }
 
 function setCreateDialogUrlOpen(isOpen) {
-  const url = new URL(window.location.href);
+  const params = new URLSearchParams(window.location.search);
   if (isOpen) {
-    url.searchParams.set('new', '1');
+    params.set('new', '1');
   } else {
-    url.searchParams.delete('new');
+    params.delete('new');
+    params.delete('tv5');
   }
-  window.history.pushState(null, '', `${url.pathname}${url.search}${url.hash}`);
+  const query = params.toString();
+  window.history.pushState(null, '', `${window.location.pathname}${query ? `?${query}` : ''}${window.location.hash}`);
 }
 
 function Field({ label, children }) {
