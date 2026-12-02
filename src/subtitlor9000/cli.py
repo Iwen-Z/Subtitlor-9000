@@ -558,6 +558,29 @@ def get_gemini_model(model: str | None) -> str:
     return default_model
 
 
+class EmptyPiReply(PipelineError):
+    """Pi explicitly stopped normally without returning any text."""
+
+
+def pi_error_summary(detail: object) -> str:
+    # Provider errors can echo headers, prompts or signed URLs. Only expose known categories.
+    text = str(detail).lower()
+    categories = [
+        (r'rate.limit|too many requests|\b429\b', 'rate limited'),
+        (r'unauthori[sz]ed|authenticat|invalid.api.key|not logged in|\b401\b', 'authentication failed'),
+        (r'forbidden|permission.denied|\b403\b', 'permission denied'),
+        (r'quota|billing|usage.limit', 'quota or billing limit'),
+        (r'context.{0,12}(length|limit|window)|too many tokens', 'context limit exceeded'),
+        (r'timeout|timed out', 'request timed out'),
+        (r'connection|network|fetch failed|econnreset', 'connection failed'),
+        (r'overloaded|unavailable|\b50[0234]\b', 'service unavailable'),
+    ]
+    for pattern, summary in categories:
+        if re.search(pattern, text):
+            return summary
+    return 'unclassified provider or RPC error (details withheld)'
+
+
 class PiTranslator:
     name = "pi"
 
@@ -603,7 +626,7 @@ class PiTranslator:
 
     def _translate_chunk(self, texts: list[str]) -> list[str]:
         prompt = build_translation_prompt(texts)
-        content = self._prompt(prompt)
+        content = self.request_json(prompt)
         try:
             return parse_translation_response(content, len(texts), "Pi")
         except PipelineError as exc:
@@ -617,6 +640,10 @@ class PiTranslator:
             return self._translate_chunk(texts[:midpoint]) + self._translate_chunk(texts[midpoint:])
 
     def request_json(self, prompt: str) -> str:
+        try:
+            return self._prompt(prompt)
+        except EmptyPiReply:
+            print('Pi returned an empty translation; retrying this request once.', file=sys.stderr)
         return self._prompt(prompt)
 
     def _prompt(self, prompt: str) -> str:
@@ -635,6 +662,8 @@ class PiTranslator:
             raise PipelineError(self._startup_error() or "Pi RPC process stopped") from exc
 
         parts: list[str] = []
+        message: dict = {}
+        waits_for_settled = False
         while True:
             line = stdout.readline()
             if not line:
@@ -642,28 +671,53 @@ class PiTranslator:
             try:
                 event = json.loads(line)
             except json.JSONDecodeError as exc:
-                raise PipelineError(f"Pi RPC returned non-JSON output: {line[:200]}") from exc
+                raise PipelineError('Pi RPC returned non-JSON output') from exc
 
-            if event.get("type") == "response" and event.get("id") == request_id and not event.get("success"):
-                raise PipelineError(f"Pi RPC prompt failed: {event.get('error', 'unknown error')}")
-            if event.get("type") == "message_update":
+            kind = event.get('type')
+            if kind == 'response' and event.get('id') == request_id:
+                if not event.get('success'):
+                    raise PipelineError(f"Pi RPC prompt failed: {pi_error_summary(event.get('error'))}")
+                disposition = (event.get('data') or {}).get('disposition')
+                if disposition == 'handled':
+                    raise PipelineError('Pi handled the prompt without starting a translation')
+                waits_for_settled = disposition in ('started', 'queued')
+            elif kind == 'agent_start' or (kind == 'message_start' and event.get('message', {}).get('role') == 'assistant'):
+                parts.clear()
+                message = {}
+            elif kind == 'message_end' and event.get('message', {}).get('role') == 'assistant':
+                message = event['message']
+            elif kind == 'message_update':
                 delta = event.get("assistantMessageEvent", {})
                 if delta.get("type") == "text_delta":
                     parts.append(str(delta.get("delta", "")))
                 elif delta.get("type") == "error":
-                    raise PipelineError(f"Pi translation failed: {delta.get('reason', 'unknown error')}")
-            elif event.get("type") == "agent_end":
-                content = "".join(parts).strip() or extract_agent_end_text(event)
+                    message = dict(delta.get('error') or {}, stopReason=delta.get('reason', 'error'))
+            elif kind in ('agent_end', 'agent_settled'):
+                if kind == 'agent_end':
+                    message = next((m for m in reversed(event.get('messages') or [])
+                                    if isinstance(m, dict) and m.get('role') == 'assistant'), message)
+                    if waits_for_settled or event.get('willRetry'):
+                        continue
+                if event.get('aborted'):
+                    raise PipelineError('Pi translation was aborted')
+                reason = message.get('stopReason')
+                if reason not in (None, 'stop') or message.get('errorMessage'):
+                    label = reason if reason in ('aborted', 'length', 'error', 'toolUse', 'deferred', 'pending') else 'error'
+                    raise PipelineError(f"Pi translation failed ({label}): {pi_error_summary(message.get('errorMessage'))}")
+                content = pi_message_text(message) or ''.join(parts).strip()
                 if content:
                     return content
-                raise PipelineError("Pi returned an empty translation")
+                if reason == 'stop':
+                    raise EmptyPiReply('Pi returned an empty translation')
+                raise PipelineError('Pi ended without an assistant translation or normal stop reason')
             elif event.get("type") == "extension_ui_request":
                 raise PipelineError("Pi requested interactive extension UI while translating")
 
     def _startup_error(self) -> str:
         if self.process.poll() is None or self.process.stderr is None:
             return ""
-        return self.process.stderr.read().strip()
+        detail = self.process.stderr.read().strip()
+        return pi_error_summary(detail) if detail else ''
 
     def close(self) -> None:
         if self.process.poll() is None:
@@ -674,23 +728,14 @@ class PiTranslator:
                 self.process.kill()
 
 
-def extract_agent_end_text(event: dict) -> str:
-    messages = event.get("messages", [])
-    if not isinstance(messages, list):
-        return ""
-    for message in reversed(messages):
-        if not isinstance(message, dict) or message.get("role") != "assistant":
-            continue
-        content = message.get("content")
-        if isinstance(content, str):
-            return content.strip()
-        if isinstance(content, list):
-            parts = []
-            for item in content:
-                if isinstance(item, dict) and item.get("type") == "text":
-                    parts.append(str(item.get("text", "")))
-            return "".join(parts).strip()
-    return ""
+def pi_message_text(message: dict) -> str:
+    content = message.get('content')
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, list):
+        return ''.join(item['text'] for item in content if isinstance(item, dict)
+                       and item.get('type') == 'text' and isinstance(item.get('text'), str)).strip()
+    return ''
 
 
 class OpenAITranslator:
