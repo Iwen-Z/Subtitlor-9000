@@ -58,7 +58,7 @@ def fetch_resource(url: str) -> bytes:
         # Connect to one fixed HTTPS host; do not follow redirects to arbitrary hosts.
         connection = http.client.HTTPSConnection("vod.tv5mondeplus.com", timeout=20)
         try:
-            connection.request("GET", urlsplit(url).path, headers={"User-Agent": "Subtitlor-9000/0.1"})
+            connection.request("GET", urlsplit(url).path, headers={"User-Agent": "Subtitlor-9000/0.2"})
             response = connection.getresponse()
             if response.status != 200:
                 if attempt == 2 or (response.status != 429 and response.status < 500):

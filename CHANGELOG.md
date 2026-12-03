@@ -2,6 +2,23 @@
 
 All notable changes to Subtitlor-9000 will be documented in this file.
 
+## [0.2.0] - 2026-12-03
+
+### Added
+
+- Export two existing, unencrypted TV5MONDE+ subtitle tracks as individual and bilingual SRT/VTT files from the CLI or workbench, without downloading audio or video.
+- Transcribe French audio locally with Handy Parakeet Ultra when no manual French track exists. Word timestamps and measured pauses determine where the French subtitles break.
+
+### Changed
+
+- Use only manual YouTube captions as subtitle sources or translation references. A reference track can clarify meaning but never supplies the Chinese timing.
+- Generate Chinese subtitles on their own timeline. The workbench previews, edits and exports both tracks without forcing a one-to-one cue match. Existing projects do not require migration.
+
+### Fixed
+
+- Account for reference text when sizing Pi translation requests and start a fresh session between batches.
+- Draw subtitles after enlarging low-resolution video, so small Chinese characters stay legible. Bilingual preview and export respect the project's font weight and translation size. A render with missing glyphs no longer replaces a previous export.
+
 ## [0.1.0] - 2026-07-15
 
 ### Added
